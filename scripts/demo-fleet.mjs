@@ -25,7 +25,8 @@ console.log(`concurrent claim while owned: acquired=${contention.acquired} (must
 let result = await fleet.execInWorkspace(
   "mkdir -p exp1 && cd exp1 && python3 -c \"import sqlite3; db=sqlite3.connect('pipeline.db'); db.execute('create table if not exists raw(id integer primary key, val text)'); db.executemany('insert into raw(val) values (?)', [(f'row{i}',) for i in range(1000)]); db.commit(); print('seeded 1000 rows')\" && ls -la pipeline.db"
 );
-console.log(result.stdout.trim() || result.stderr.trim().slice(-200));
+if (result.exitCode !== 0) throw new Error(`seed failed (exit ${result.exitCode}): ${result.stderr.slice(-200)}`);
+console.log(result.stdout.trim());
 await fleet.writeHandoff(
   "agent-a",
   "exp1-pipeline",
@@ -46,7 +47,8 @@ if (!claimB.acquired) throw new Error("agent-b could not claim the artifact afte
 result = await fleet.execInWorkspace(
   "cd exp1 && python3 -c \"import sqlite3; db=sqlite3.connect('pipeline.db'); n=db.execute('select count(*) from raw').fetchone()[0]; db.execute('create table if not exists summary(cnt integer, done_at text)'); db.execute(\\\"insert into summary values (?, datetime('now'))\\\", (n,)); db.commit(); print(f'aggregated {n} rows into summary')\""
 );
-console.log(result.stdout.trim() || result.stderr.trim().slice(-200));
+if (result.exitCode !== 0) throw new Error(`aggregation failed (exit ${result.exitCode}): ${result.stderr.slice(-200)}`);
+console.log(result.stdout.trim());
 await fleet.releaseArtifact("exp1/pipeline.db", "agent-b");
 await fleet.writeHandoff(
   "agent-b",

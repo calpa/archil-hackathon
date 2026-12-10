@@ -84,14 +84,15 @@ export class FleetWorkspace {
    * @param agent Agent id (lowercase alphanumeric with hyphens)
    * @param topic Topic (kebab-case, used in the object key)
    * @param content Markdown content
-   * @returns The written object key, e.g. `memory/handoffs/2026-12-09T09-00-00-000Z_agent-a_exp1.md`
+   * @returns The written object key, e.g. `memory/handoffs/2026-12-09T09-00-00-000Z_agent-a_exp1.x7k2ab.md`
    */
   async writeHandoff(agent: string, topic: string, content: string): Promise<string> {
     const a = agentIdSchema.parse(agent);
     const t = topicSchema.parse(topic);
     // Random suffix: two writes in the same millisecond must not overwrite each
     // other — append-only means nothing is ever lost, even to a clock collision.
-    const suffix = Math.random().toString(36).slice(2, 8);
+    const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+    const suffix = Array.from({ length: 6 }, () => alphabet[Math.floor(Math.random() * 36)]).join("");
     const key = `${HANDOFFS_PREFIX}${stampOf(new Date())}_${a}_${t}.${suffix}.md`;
     await (await this.disk()).putObject(key, content);
     return key;
@@ -217,29 +218,25 @@ export class FleetWorkspace {
     const safePath = artifactPathSchema.parse(path);
     const safeAgent = agentIdSchema.parse(agent);
     const lockDir = `${DISK_ROOT}/memory/locks/${lockNameForPath(safePath)}`;
-    const result = await this.client.exec({
-      disks: { disk: { disk: this.diskId, conditional: true } },
-      command: `mkdir -p '${DISK_ROOT}/memory/locks' && mkdir '${lockDir}' 2>/dev/null && echo ACQUIRED || echo HELD`,
-    });
-    if (!result.stdout.includes("ACQUIRED")) {
-      return { acquired: false, owner: await this.artifactOwner(safePath) };
-    }
     const claim: ArtifactClaim = artifactClaimSchema.parse({
       path: safePath,
       agent: safeAgent,
       acquiredAt: new Date().toISOString(),
     });
-    try {
-      await (await this.disk()).putObject(claimObjectKey(safePath), JSON.stringify(claim, null, 2));
-    } catch (error) {
-      // Roll back the mkdir: an orphaned lock without a claim document would
-      // wedge the artifact for everyone (acquired:false with owner:null, and
-      // non-force release refusing to touch it).
-      await this.client.exec({
-        disks: { disk: { disk: this.diskId, conditional: true } },
-        command: `rm -rf '${lockDir}'`,
-      }).catch(() => undefined);
-      throw error;
+    // mkdir, owner file, and claim document are written inside a single exec:
+    // the in-flight window (mkdir done, claim not yet written) never exists for
+    // observers, so orphaned locks and rollback handling are impossible by
+    // construction. The owner file is plain text because grep must not depend
+    // on JSON formatting — compact JSON writers (Python, CLI) produce different
+    // layouts than JSON.stringify(x, null, 2). Values are charset-validated,
+    // so single-quote shell embedding is safe.
+    const claimJson = JSON.stringify(claim);
+    const result = await this.client.exec({
+      disks: { disk: { disk: this.diskId, conditional: true } },
+      command: `mkdir -p '${DISK_ROOT}/memory/locks' && mkdir '${lockDir}' 2>/dev/null && printf '%s' '${safeAgent}' > '${lockDir}/owner' && printf '%s' '${claimJson}' > '${lockDir}/claim.json' && echo ACQUIRED || echo HELD`,
+    });
+    if (!result.stdout.includes("ACQUIRED")) {
+      return { acquired: false, owner: await this.artifactOwner(safePath) };
     }
     return { acquired: true, claim };
   }
@@ -274,14 +271,17 @@ export class FleetWorkspace {
     const safePath = artifactPathSchema.parse(path);
     const safeAgent = agentIdSchema.parse(agent);
     const lockDir = `${DISK_ROOT}/memory/locks/${lockNameForPath(safePath)}`;
-    // Compare-and-delete inside a single exec: checking ownership and deleting
-    // in separate round trips would leave a window in which a broken-and-
-    // reclaimed lock gets deleted out from under its new owner. The residual
-    // intra-shell window is microseconds, not network latency.
+    // Compare-and-delete with rename inside a single exec. mv is atomic: once
+    // the lock directory is renamed, no new claim can interfere with the
+    // verification, and a failed verification restores the lock only when the
+    // original path is still empty. The residual intra-shell window is
+    // microseconds, not network latency. Ownership is checked against the
+    // plain-text owner file, never against JSON formatting.
     // force skips the ownership check — callers must verify fleet health first.
+    const relDir = `${lockDir}.releasing-${Math.random().toString(36).slice(2, 10)}`;
     const command = options.force
       ? `rm -rf '${lockDir}' && echo RELEASED`
-      : `if grep -Fq '"agent": "${safeAgent}"' '${lockDir}/claim.json' 2>/dev/null; then rm -rf '${lockDir}' && echo RELEASED; else echo HELD; fi`;
+      : `if mv '${lockDir}' '${relDir}' 2>/dev/null; then if grep -Fxq '${safeAgent}' '${relDir}/owner' 2>/dev/null; then rm -rf '${relDir}' && echo RELEASED; else if [ ! -e '${lockDir}' ]; then mv '${relDir}' '${lockDir}'; fi; echo HELD; fi; else echo HELD; fi`;
     const result = await this.client.exec({
       disks: { disk: { disk: this.diskId, conditional: true } },
       command,
