@@ -228,21 +228,29 @@ export class FleetWorkspace {
       agent: safeAgent,
       acquiredAt: new Date().toISOString(),
     });
-    // mkdir, owner file, and claim document are written inside a single exec:
-    // the in-flight window (mkdir done, claim not yet written) never exists for
-    // observers, so orphaned locks and rollback handling are impossible by
-    // construction. The owner file is plain text because grep must not depend
-    // on JSON formatting — compact JSON writers (Python, CLI) produce different
-    // layouts than JSON.stringify(x, null, 2). Values are charset-validated,
-    // so single-quote shell embedding is safe.
+    // Atomic publish: owner file and claim document are written inside a private
+    // candidate directory first, then the whole directory is renamed onto the lock
+    // path with `mv -T`. rename() either moves the fully populated directory into
+    // place or fails because the target exists and is non-empty — observers never
+    // see a half-written lock, and a claimant whose write fails only ever removes
+    // its own candidate, never another agent's lock. `mv -T` is GNU coreutils
+    // (verified on 9.12): without -T, mv into an existing directory would nest.
+    // Requires every claimant to use this protocol — rename can replace an EMPTY
+    // directory, so a legacy mkdir-first claimant's half-written lock could be
+    // overwritten. Linux exec environment; live-validation on the disk pending.
+    // The owner file is plain text because grep must not depend on JSON
+    // formatting — compact JSON writers (Python, CLI) produce different layouts
+    // than JSON.stringify(x, null, 2). Values are charset-validated, so
+    // single-quote shell embedding is safe.
     const claimJson = JSON.stringify(claim);
+    const candDir = `${lockDir}.claiming-${randomSuffix(8)}`;
     const result = await this.client.exec({
       disks: { disk: { disk: this.diskId, conditional: true } },
-      command: `mkdir -p '${DISK_ROOT}/memory/locks'; if mkdir '${lockDir}' 2>/dev/null; then if printf '%s' '${safeAgent}' > '${lockDir}/owner' && printf '%s' '${claimJson}' > '${lockDir}/claim.json'; then echo ACQUIRED; else rm -rf '${lockDir}' 2>/dev/null; echo ERROR; fi; else echo HELD; fi`,
+      command: `mkdir -p '${DISK_ROOT}/memory/locks'; rm -rf '${candDir}' 2>/dev/null; if mkdir '${candDir}' 2>/dev/null && printf '%s' '${safeAgent}' > '${candDir}/owner' 2>/dev/null && printf '%s' '${claimJson}' > '${candDir}/claim.json' 2>/dev/null; then if mv -T '${candDir}' '${lockDir}' 2>/dev/null; then echo ACQUIRED; else rm -rf '${candDir}' 2>/dev/null; echo HELD; fi; else rm -rf '${candDir}' 2>/dev/null; echo ERROR; fi`,
     });
     if (!result.stdout.includes("ACQUIRED")) {
       if (result.stdout.includes("ERROR")) {
-        throw new Error(`claim write failed for ${safePath}; lock rolled back, safe to retry`);
+        throw new Error(`claim write failed for ${safePath}; candidate cleaned up, no lock was created, safe to retry`);
       }
       return { acquired: false, owner: await this.artifactOwner(safePath) };
     }
