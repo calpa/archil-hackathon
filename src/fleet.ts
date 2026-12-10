@@ -29,7 +29,7 @@ import {
   type FleetConfig,
   type HandoffNote,
 } from "./schemas.ts";
-import { claimObjectKey, lockNameForPath } from "./concurrency.ts";
+import { claimObjectKey, lockNameForPath, sortAndFilterHandoffs } from "./concurrency.ts";
 
 const HANDOFFS_PREFIX = "memory/handoffs/";
 const AGENTS_PREFIX = "agents/";
@@ -96,7 +96,10 @@ export class FleetWorkspace {
    * failing the whole batch: the availability of the handoff list matters more
    * than the integrity of any single note.
    *
-   * @param since ISO timestamp prefix; only notes newer than it are returned
+   * @param since ISO 8601 UTC timestamp; only notes strictly newer are returned.
+   *        Compared as a string against writtenAt (valid UTC ISO sorts correctly
+   *        as strings). Stamped on the writer's clock — treat as approximate
+   *        when fleet machines are not NTP-synced. See sortAndFilterHandoffs.
    */
   async listHandoffs(since?: string): Promise<HandoffNote[]> {
     const disk = await this.disk();
@@ -114,9 +117,7 @@ export class FleetWorkspace {
         if (checked.success) out.push(checked.data);
       }
     }
-    return out
-      .filter((n) => !since || n.writtenAt > since)
-      .sort((x, y) => y.writtenAt.localeCompare(x.writtenAt));
+    return sortAndFilterHandoffs(out, since);
   }
 
   /**

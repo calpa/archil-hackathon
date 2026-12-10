@@ -36,6 +36,18 @@ ARCHIL_DISK_ID=dsk-0000000000000000
 
 `.env` is intentionally gitignored. Never commit API keys or disk credentials.
 
+Where the disk id comes from: create a disk once, then reuse it. With the SDK:
+
+```bash
+node --env-file=.env -e "import('disk').then(async ({Archil}) => {
+  const c = new Archil({apiKey: process.env.ARCHIL_API_KEY, region: process.env.ARCHIL_REGION});
+  const r = await c.disks.create({name: 'fleet-workspace'});
+  console.log('disk id:', r.disk.id);
+})"
+```
+
+(The API key itself is created in the Archil console.)
+
 ## Demo flow
 
 ```bash
@@ -76,6 +88,8 @@ SQLite-class artifacts must never have two concurrent writers: file locks are un
 2. The claim is recorded as a small JSON document inside the lock directory.
 3. Writers hand off or call `releaseArtifact` when done. Only the recorded owner may release.
 4. Dead owners: heartbeat freshness is classified by `classifyAgent`/`fleetHealth` (pure functions in `src/concurrency.ts`), and `isClaimBreakable` decides when a claim may be force-broken — never for live or stale owners, never for brand-new claims.
+
+Clock discipline: heartbeats and handoffs are stamped with the writer's clock and judged with the reader's. Fleet machines are expected to be NTP-synced; `classifyAgent` accepts a `skewToleranceMs` that absorbs residual skew so a live agent on a slightly fast clock never reads as dead.
 
 The end-to-end demo exercises this protocol: agent-b's concurrent claim while agent-a owns the artifact is rejected, and ownership transfers cleanly through the handoff.
 
@@ -123,6 +137,7 @@ Measured validation cost was below $0.01. The important cost constraint is sandb
 - API keys belong only in `.env` or a secret manager.
 - Handoff object keys are append-only for auditability.
 - Agent ids, handoff topics, workspace subdirectories, and exec command length are validated before use.
+- `execInWorkspace` takes an arbitrary shell string **by design** — it is the compute primitive, not user input. Treat it like `eval` inside your own infrastructure: only trusted fleet code should compose commands. What *is* validated is everything structural around it (subdirectory, artifact paths, agent ids, command length), so injection through workspace data is not possible.
 - Workspace subdirectory validation rejects path traversal and shell metacharacters.
 - Artifact paths share the same character discipline, which keeps every lock path shell-safe by construction.
 - Artifact claims serialize write access to SQLite-class shared artifacts.

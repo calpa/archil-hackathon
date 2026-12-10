@@ -10,7 +10,9 @@ import {
   isClaimBreakable,
   lockNameForPath,
   pathFromLockName,
+  sortAndFilterHandoffs,
 } from "../src/concurrency.ts";
+import type { HandoffNote } from "../src/schemas.ts";
 import type { AgentStatus, ArtifactClaim } from "../src/schemas.ts";
 
 describe("lockNameForPath / pathFromLockName", () => {
@@ -90,5 +92,52 @@ describe("isClaimBreakable", () => {
   });
   it("never breaks a brand-new claim even from a dead owner", () => {
     expect(isClaimBreakable(claim(10), "dead", NOW, 300_000)).toBe(false);
+  });
+});
+
+describe("clock skew tolerance", () => {
+  const stale = 60_000;
+  const dead = 300_000;
+  it("absorbs residual skew so a live agent on a fast machine never reads as dead", () => {
+    // heartbeat 70s old with a 30s tolerance reads as 40s silent: live, not stale
+    expect(classifyAgent(status("agent-a", 70), NOW, stale, dead, 30_000).health).toBe("live");
+    expect(classifyAgent(status("agent-a", 70), NOW, stale, dead, 0).health).toBe("stale");
+  });
+  it("clamps future-dated heartbeats at zero silence", () => {
+    expect(classifyAgent(status("agent-a", -5), NOW, stale, dead, 30_000).silentMs).toBe(0);
+  });
+});
+
+describe("sortAndFilterHandoffs", () => {
+  const note = (agent: string, writtenAt: string): HandoffNote => ({
+    agent,
+    topic: "exp1",
+    content: "# x",
+    writtenAt,
+    key: `memory/handoffs/${writtenAt}_${agent}_exp1.md`,
+  });
+  const a = note("agent-a", "2026-12-10T09:00:00.000Z");
+  const b = note("agent-b", "2026-12-10T11:00:00.000Z");
+  const c = note("agent-a", "2026-12-10T10:00:00.000Z");
+
+  it("sorts newest first regardless of input order", () => {
+    expect(sortAndFilterHandoffs([a, b, c]).map((n) => n.writtenAt)).toEqual([
+      "2026-12-10T11:00:00.000Z",
+      "2026-12-10T10:00:00.000Z",
+      "2026-12-10T09:00:00.000Z",
+    ]);
+  });
+  it("keeps only notes strictly newer than since", () => {
+    const result = sortAndFilterHandoffs([a, b, c], "2026-12-10T10:00:00.000Z");
+    expect(result).toHaveLength(1);
+    expect(result[0]?.agent).toBe("agent-b");
+  });
+  it("returns everything when since is omitted", () => {
+    expect(sortAndFilterHandoffs([a, b, c])).toHaveLength(3);
+  });
+  it("does not mutate the input array", () => {
+    const input = [a, b, c];
+    sortAndFilterHandoffs(input);
+    expect(input[0]).toBe(a);
   });
 });

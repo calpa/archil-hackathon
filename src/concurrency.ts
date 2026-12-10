@@ -6,7 +6,7 @@
  * testable half of that protocol — path encoding, staleness classification,
  * and time arithmetic. No function here touches the network.
  */
-import type { AgentStatus, ArtifactClaim } from "./schemas.ts";
+import type { AgentStatus, ArtifactClaim, HandoffNote } from "./schemas.ts";
 
 /**
  * Encode a workspace-relative artifact path as a single flat filename for the
@@ -51,26 +51,48 @@ export interface ClassifiedAgent {
  * - live: heartbeat within `staleAfterMs`
  * - stale: within `deadAfterMs` but past `staleAfterMs` — its claims may be broken with caution
  * - dead: past `deadAfterMs` — its claims should be broken before reusing its artifacts
+ *
+ * Clock discipline: heartbeats are stamped with the *writer's* clock and judged
+ * with the *reader's* clock. Fleet machines are expected to be NTP-synced;
+ * `skewToleranceMs` absorbs the residual skew so a live agent on a slightly
+ * fast machine never reads as dead, and a heartbeat a few seconds "in the
+ * future" reads as fresh rather than corrupt. Silence is clamped at zero.
  */
 export function classifyAgent(
   status: AgentStatus,
   now: Date,
   staleAfterMs: number,
   deadAfterMs: number,
+  skewToleranceMs = 0,
 ): ClassifiedAgent {
-  const silentMs = Math.max(0, now.getTime() - Date.parse(status.at));
+  const silentMs = Math.max(0, now.getTime() - Date.parse(status.at) - skewToleranceMs);
   const health: AgentHealth = silentMs <= staleAfterMs ? "live" : silentMs <= deadAfterMs ? "stale" : "dead";
   return { status, health, silentMs };
 }
 
-/** Classify every agent heartbeat in the fleet. */
+/** Classify every agent heartbeat in the fleet. Same clock discipline as classifyAgent. */
 export function fleetHealth(
   statuses: AgentStatus[],
   now: Date,
   staleAfterMs: number,
   deadAfterMs: number,
+  skewToleranceMs = 0,
 ): ClassifiedAgent[] {
-  return statuses.map((status) => classifyAgent(status, now, staleAfterMs, deadAfterMs));
+  return statuses.map((status) => classifyAgent(status, now, staleAfterMs, deadAfterMs, skewToleranceMs));
+}
+
+/**
+ * Filter and sort handoff notes: newest first, optionally only those strictly
+ * newer than `since`. `since` is an ISO 8601 timestamp compared as a string
+ * against each note's `writtenAt` — valid ISO timestamps in UTC sort correctly
+ * as strings, which is also why writtenAt values must stay in UTC ISO form.
+ * The comparison clock is the writer's; treat `since` as approximate when
+ * fleet machines are not NTP-synced.
+ */
+export function sortAndFilterHandoffs(notes: HandoffNote[], since?: string): HandoffNote[] {
+  return notes
+    .filter((note) => !since || note.writtenAt > since)
+    .sort((x, y) => y.writtenAt.localeCompare(x.writtenAt));
 }
 
 /**
