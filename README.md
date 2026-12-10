@@ -96,14 +96,14 @@ Architectural conclusion: keep compute inside exec or sandboxes, use the object 
 
 SQLite-class artifacts must never have two concurrent writers: file locks are unreliable across independent exec containers. The workspace therefore coordinates ownership explicitly:
 
-1. A writer calls `claimArtifact(path, agent)` before writing. The atomic primitive is `mkdir` inside exec — it either creates the lock directory or fails because it already exists, with no read-modify-write window.
-2. The claim is recorded as a small JSON document inside the lock directory.
-3. Writers hand off or call `releaseArtifact` when done. Only the recorded owner may release.
+1. A writer calls `claimArtifact(path, agent)` before writing. The claim is an atomic publish: owner and claim document are written inside a private candidate directory first, then the whole directory is renamed onto the lock path with `mv -T` inside a single exec. The rename either moves the fully populated lock into place or fails because the path exists — observers never see a half-written lock, a failed write only ever removes the claimant's own candidate, and a `[ ! -e ]` pre-check refuses to replace even an empty in-flight lock directory. The publish reports contention (HELD) only when a lock actually exists afterwards; anything else throws so the caller can retry.
+2. The claim is recorded as a small JSON document inside the lock directory, plus a plain-text owner file so ownership checks never depend on JSON formatting.
+3. Writers hand off or call `releaseArtifact` when done. Only the recorded owner may release: release is a compare-and-delete that renames the lock aside inside one exec, re-verifies ownership after the rename, and restores it when verification fails.
 4. Dead owners: heartbeat freshness is classified by `classifyAgent`/`fleetHealth` (pure functions in `src/concurrency.ts`), and `isClaimBreakable` decides when a claim may be force-broken — never for live or stale owners, never for brand-new claims.
 
 Clock discipline: heartbeats and handoffs are stamped with the writer's clock and judged with the reader's. Fleet machines are expected to be NTP-synced; `classifyAgent` accepts a `skewToleranceMs` that absorbs residual skew so a live agent on a slightly fast clock never reads as dead.
 
-The end-to-end demo exercises this protocol: agent-b's concurrent claim while agent-a owns the artifact is rejected, and ownership transfers cleanly through the handoff.
+The end-to-end demo exercises this protocol: agent-b's concurrent claim while agent-a owns the artifact is rejected, and ownership transfers cleanly through the handoff. The protocol itself was hardened over five rounds of adversarial review with interleaving-injection probes (a fake disk backed by a real shell, so mkdir/mv/grep semantics match production); the probe suite in `scripts/validation/` is the regression document. Known residual limits are tracked in the issues: fencing tokens for force-broken owners, and a microsecond-scale rename race that only affects mixed-version fleets.
 
 ## Sandbox cost discipline
 

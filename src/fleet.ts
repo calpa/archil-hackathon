@@ -254,7 +254,7 @@ export class FleetWorkspace {
     });
     if (!result.stdout.includes("ACQUIRED")) {
       if (result.stdout.includes("ERROR")) {
-        throw new Error(`claim failed before publish for ${safePath}; no lock was created, safe to retry`);
+        throw new Error(`claim for ${safePath} did not complete and no lock is held; safe to retry`);
       }
       return { acquired: false, owner: await this.artifactOwner(safePath) };
     }

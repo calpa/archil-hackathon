@@ -1,5 +1,4 @@
-// miku 審查探針 v7（2026-12-11，對 c28b82d 驗過；claim 改用 mv -T）；本 repo 版經 devin 改編：
-// P29c/P29d 注入點重打到 [ ! -e ] 守衛版的新指令，harness 的 PATH 內建 gnubin
+// miku 審查探針 v8（2026-12-11，對 6b30831 驗過；claim 是候選目錄加 mv -T，mac 上跑要把 GNU coreutils 的 gnubin 放進 PATH）
 // 假 disk 模組：本機暫存根目錄當磁碟，物件 API 讀寫檔案；exec 把命令裡的 /mnt/archil/disk 換成根目錄後
 // 交給真的 bash，所以 mkdir、mv、grep、rm -rf 的行為跟磁碟上一樣。不打 Archil API。
 // 用法：放到 test/ 之下，執行 npx vitest run test/miku-probe.test.ts --silent=false
@@ -161,7 +160,7 @@ afterEach(() => {
   rmSync(h.root, { recursive: true, force: true });
 });
 
-describe("miku review probe v7", () => {
+describe("miku review probe v8", () => {
   it("P1 same-millisecond handoff collision", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-10T12:00:00.000Z"));
@@ -255,7 +254,7 @@ describe("miku review probe v7", () => {
 
   it("P25a candidate write fails (claim.json write fails)", async () => {
     const f = new FleetWorkspace(CFG);
-    h.inject = { find: "/claim.json' 2>/dev/null; then if mv -T '", replace: `/claim.json' 2>/dev/null && { echo injected-25a > '${h.diskRoot}/memory/p-marker.txt'; false; }; then if mv -T '` };
+    h.inject = { find: "/claim.json' 2>/dev/null; then if [ ! -e '", replace: `/claim.json' 2>/dev/null && { echo injected-25a > '${h.diskRoot}/memory/p-marker.txt'; false; }; then if [ ! -e '` };
     // c28b82d 起，候選目錄寫失敗印 ERROR：client 丟例外，只清自己的候選目錄
     const first = await outcome(f.claimArtifact(ARTIFACT, "agent-a"));
     h.inject = null;
@@ -473,7 +472,7 @@ describe("miku review probe v7", () => {
       `P15 idle_300_forwarded=${"idleTtlSeconds" in requests[0]!} idle_0_forwarded=${requests[1]!.idleTtlSeconds} absent_when_omitted=${!("idleTtlSeconds" in requests[2]!)}`,
     );
   });
-  it("P28a another exec force-breaks and re-claims while a claim is still in its candidate directory", async () => {
+  it("P28a another agent claims normally while a claim is still in its candidate directory (there is no lock to break yet)", async () => {
     const f = new FleetWorkspace(CFG);
     h.inject = { find: "then if [ ! -e '", replace: `then ${reclaimSnippet("agent-b")}if [ ! -e '` };
     const a = await f.claimArtifact(ARTIFACT, "agent-a");
@@ -521,14 +520,45 @@ describe("miku review probe v7", () => {
     );
   });
 
-  it("P29d mixed versions: a legacy mkdir-first claimant's empty lock dir is replaced by the candidate, then its writes land inside", async () => {
+  it("P29d mixed versions: a legacy mkdir-first claimant's empty lock dir exists before the pre-check", async () => {
     const f = new FleetWorkspace(CFG);
-    // 舊版 client 在我們發布之前完成 mkdir 與寫入；[ ! -e ] 守衛必須拒絕
-    h.inject = { find: "then if [ ! -e '", replace: `then mkdir '${lockDir()}' 2>/dev/null && printf '%s' 'legacy' > '${lockDir()}/owner' && printf '%s' '${claimJson("legacy")}' > '${lockDir()}/claim.json'; echo legacy_done > '${h.diskRoot}/memory/p-marker.txt'; if [ ! -e '` };
+    // 舊版 client 已經 mkdir 出空的鎖目錄，還沒寫 owner
+    h.inject = { find: "then if [ ! -e '", replace: `then mkdir '${lockDir()}' 2>/dev/null && echo legacy_mkdir > '${h.diskRoot}/memory/p-marker.txt'; if [ ! -e '` };
+    // 發布之後，舊版 client 接著把自己的 owner 與 claim.json 寫進同一個目錄
+    h.inject2 = { find: "then echo ACQUIRED; else rm -rf '", replace: `then printf '%s' 'legacy' > '${lockDir()}/owner' && printf '%s' '${claimJson("legacy")}' > '${lockDir()}/claim.json' && echo legacy_acquired > '${h.diskRoot}/memory/p-marker.txt'; echo ACQUIRED; else rm -rf '` };
     const a = await f.claimArtifact(ARTIFACT, "agent-a");
     h.inject = null;
+    h.inject2 = null;
     console.log(
       `P29d marker=${marker()} a_acquired=${a.acquired} owner_file_after=${lockOwnerText()} claim_via_object_api=${await ownerOf(f)} cand_left=${candLeft()}`,
+    );
+  });
+
+  it("P29e mixed versions, residual window: a legacy mkdir lands between the pre-check and the mv", async () => {
+    const f = new FleetWorkspace(CFG);
+    h.inject = { find: "] && mv -T '", replace: `] && mkdir '${lockDir()}' 2>/dev/null && mv -T '` };
+    // 發布之後，舊版 client 接著把自己的 owner 與 claim.json 寫進同一個目錄
+    h.inject2 = { find: "then echo ACQUIRED; else rm -rf '", replace: `then printf '%s' 'legacy' > '${lockDir()}/owner' && printf '%s' '${claimJson("legacy")}' > '${lockDir()}/claim.json' && echo legacy_acquired > '${h.diskRoot}/memory/p-marker.txt'; echo ACQUIRED; else rm -rf '` };
+    const a = await f.claimArtifact(ARTIFACT, "agent-a");
+    h.inject = null;
+    h.inject2 = null;
+    console.log(
+      `P29e marker=${marker()} a_acquired=${a.acquired} owner_file_after=${lockOwnerText()} claim_via_object_api=${await ownerOf(f)} cand_left=${candLeft()}`,
+    );
+  });
+
+  it("P29f contention disappears between the failed publish and the post-check", async () => {
+    const f = new FleetWorkspace(CFG);
+    // 發布前 B 已經持有，所以預先檢查過不了
+    h.inject = { find: "then if [ ! -e '", replace: `then ${reclaimSnippet("agent-b")}if [ ! -e '` };
+    // 清掉候選目錄之後、檢查鎖路徑之前，B 放掉了鎖
+    h.inject2 = { find: "2>/dev/null; if [ -e '", replace: `2>/dev/null; rm -rf '${lockDir()}' && echo b_released >> '${h.diskRoot}/memory/p-marker.txt'; if [ -e '` };
+    const a = await outcome(f.claimArtifact(ARTIFACT, "agent-a"));
+    h.inject = null;
+    h.inject2 = null;
+    const retry = await f.claimArtifact(ARTIFACT, "agent-a");
+    console.log(
+      `P29f marker=${marker()} a=${a} retry_acquired=${retry.acquired} owner_after_retry=${lockOwnerText()} cand_left=${candLeft()}`,
     );
   });
 });
