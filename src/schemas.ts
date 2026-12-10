@@ -1,5 +1,5 @@
 /**
- * zod contracts for Fleet Shared Workspace.
+ * zod contracts for the Tsugite fleet workspace.
  * Every cross-machine boundary value—whether written to or read from the disk—
  * is validated here so malformed data cannot silently poison downstream agents.
  */

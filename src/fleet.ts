@@ -1,5 +1,5 @@
 /**
- * Fleet Shared Workspace: a cross-machine shared working environment for an agent fleet.
+ * Tsugite fleet workspace: a cross-machine shared working environment for an agent fleet.
  *
  * A semantic layer on top of an Archil disk:
  * - `workspace/`  cross-machine shared project area (disk IO inside exec runs at local speed)

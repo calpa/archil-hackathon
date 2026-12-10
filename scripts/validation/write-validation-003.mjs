@@ -12,7 +12,7 @@ await disk.putObject("memory/validation-003-fleet-workspace.md", `# Archil valid
 - the workflow completed in about five seconds without copying the database between machines
 
 ## Core argument
-Git, relational databases, and key-value stores do not naturally hand off a mutable binary artifact like a SQLite database with internal state. A shared POSIX disk can. That is the reason Fleet Shared Workspace exists: it shares working state, not just notes.
+Git, relational databases, and key-value stores do not naturally hand off a mutable binary artifact like a SQLite database with internal state. A shared POSIX disk can. That is the reason Tsugite exists: it shares working state, not just notes.
 
 ## MVP API
 FleetWorkspace exposes writeHandoff, listHandoffs, checkIn, fleetStatus, and execInWorkspace.

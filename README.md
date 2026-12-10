@@ -1,10 +1,22 @@
-# Fleet Shared Workspace — Archil Holiday Hackathon
+# Tsugite — Persistent Shared Workspace for AI Agent Fleets
 
-A shared POSIX workspace for a fleet of AI agents, built on Archil persistent disks and serverless exec.
+*Independent agents. Shared workspace. Continuous progress.*
+
+Tsugite (継手) is the Japanese woodworking joint that connects separate pieces of wood into a single structure without nails — the same way this workspace connects independent agents' work into continuous progress.
+
+A shared POSIX workspace for a fleet of AI agents, built on Archil persistent disks and serverless exec. Created for the Archil Holiday Hackathon; designed to outlive it as vendor-independent fleet infrastructure.
+
+| Component | Role |
+| --- | --- |
+| **Herdr** | Shared execution — agent orchestration across machines |
+| **Tsugite** | Shared state — persistent workspace and artifacts |
+| **Kizuna** | Shared knowledge — accumulated lessons and provenance |
+
+*Powered by Archil · An Eiraku infrastructure project*
 
 ## What it does
 
-Agents running on different machines often lose context or hand work off through tools that cannot carry real intermediate artifacts such as SQLite databases, binary outputs, or partially built datasets. Fleet Shared Workspace uses one Archil disk as the fleet's shared `workspace/` and `memory/` layer, while serverless exec runs compute next to the data.
+Agents running on different machines often lose context or hand work off through tools that cannot carry real intermediate artifacts such as SQLite databases, binary outputs, or partially built datasets. Tsugite uses one Archil disk as the fleet's shared `workspace/` and `memory/` layer, while serverless exec runs compute next to the data.
 
 The end-to-end demo shows one agent seeding a SQLite pipeline and a second agent picking up the same database without copying or exporting it.
 
@@ -41,7 +53,7 @@ Where the disk id comes from: create a disk once, then reuse it. With the SDK:
 ```bash
 node --env-file=.env -e "import('disk').then(async ({Archil}) => {
   const c = new Archil({apiKey: process.env.ARCHIL_API_KEY, region: process.env.ARCHIL_REGION});
-  const r = await c.disks.create({name: 'fleet-workspace'});
+  const r = await c.disks.create({name: 'tsugite'});
   console.log('disk id:', r.disk.id);
 })"
 ```
@@ -101,7 +113,7 @@ The platform natively supports `maxTtlSeconds`, `idleTtlSeconds`, and `onTimeout
 
 ```bash
 npm run typecheck   # strict TypeScript
-npm test            # schema and boundary contract tests
+npm test            # schema, boundary, and concurrency contract tests
 npm run demo        # end-to-end regression against a real Archil disk
 ```
 
