@@ -11,6 +11,10 @@ const sandbox = await client.sandboxes.create({
   vcpuCount: 2,
   memSizeMiB: 4096,
   mounts: [{ disk: ARCHIL_DISK_ID }],
+  // Cost discipline: every sandbox in this repo carries a hard lifetime.
+  // See src/sandbox.ts — withSandbox enforces the same contract for application code.
+  maxTtlSeconds: 900,
+  idleTtlSeconds: 300,
 });
 log("created", sandbox.id, "status:", sandbox.status);
 
