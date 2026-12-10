@@ -206,9 +206,11 @@ export class FleetWorkspace {
    *
    * SQLite-class artifacts must never have two concurrent writers: file locks
    * are unreliable across independent exec containers, so ownership is
-   * coordinated explicitly. The atomic primitive is `mkdir` inside exec —
-   * it either creates the lock directory or fails because it already exists,
-   * with no read-modify-write window.
+   * coordinated explicitly. The claim is an atomic publish: the owner file
+   * and claim document are written inside a private candidate directory
+   * first, then renamed onto the lock path with `mv -T` inside one exec —
+   * observers never see a half-written lock, and a `[ ! -e ]` pre-check
+   * refuses to replace even an empty in-flight lock directory.
    *
    * Protocol for writers: claim → write → handoff (or release). Never write
    * an artifact you do not own.
@@ -254,7 +256,7 @@ export class FleetWorkspace {
     });
     if (!result.stdout.includes("ACQUIRED")) {
       if (result.stdout.includes("ERROR")) {
-        throw new Error(`claim for ${safePath} did not complete and no lock is held; safe to retry`);
+        throw new Error(`claim for ${safePath} did not complete; this claim holds no lock, safe to retry`);
       }
       return { acquired: false, owner: await this.artifactOwner(safePath) };
     }
