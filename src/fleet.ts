@@ -238,9 +238,12 @@ export class FleetWorkspace {
     const claimJson = JSON.stringify(claim);
     const result = await this.client.exec({
       disks: { disk: { disk: this.diskId, conditional: true } },
-      command: `mkdir -p '${DISK_ROOT}/memory/locks'; if mkdir '${lockDir}' 2>/dev/null; then if printf '%s' '${safeAgent}' > '${lockDir}/owner' && printf '%s' '${claimJson}' > '${lockDir}/claim.json'; then echo ACQUIRED; else rm -rf '${lockDir}' 2>/dev/null; echo HELD; fi; else echo HELD; fi`,
+      command: `mkdir -p '${DISK_ROOT}/memory/locks'; if mkdir '${lockDir}' 2>/dev/null; then if printf '%s' '${safeAgent}' > '${lockDir}/owner' && printf '%s' '${claimJson}' > '${lockDir}/claim.json'; then echo ACQUIRED; else rm -rf '${lockDir}' 2>/dev/null; echo ERROR; fi; else echo HELD; fi`,
     });
     if (!result.stdout.includes("ACQUIRED")) {
+      if (result.stdout.includes("ERROR")) {
+        throw new Error(`claim write failed for ${safePath}; lock rolled back, safe to retry`);
+      }
       return { acquired: false, owner: await this.artifactOwner(safePath) };
     }
     return { acquired: true, claim };
@@ -286,7 +289,7 @@ export class FleetWorkspace {
     const relDir = `${lockDir}.releasing-${randomSuffix(8)}`;
     const command = options.force
       ? `rm -rf '${lockDir}' && echo RELEASED`
-      : `if grep -Fxq '${safeAgent}' '${lockDir}/owner' 2>/dev/null && [ ! -e '${relDir}' ] && mv '${lockDir}' '${relDir}' 2>/dev/null; then rm -rf '${relDir}' && echo RELEASED; else echo HELD; fi`;
+      : `if grep -Fxq '${safeAgent}' '${lockDir}/owner' 2>/dev/null && [ ! -e '${relDir}' ] && mv '${lockDir}' '${relDir}' 2>/dev/null; then if grep -Fxq '${safeAgent}' '${relDir}/owner' 2>/dev/null; then rm -rf '${relDir}' && echo RELEASED; else if [ ! -e '${lockDir}' ]; then mv '${relDir}' '${lockDir}'; fi; echo HELD; fi; else echo HELD; fi`;
     const result = await this.client.exec({
       disks: { disk: { disk: this.diskId, conditional: true } },
       command,

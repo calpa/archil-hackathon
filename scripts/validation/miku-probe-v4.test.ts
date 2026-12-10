@@ -1,4 +1,4 @@
-// miku 審查探針 v3（2026-12-11，對 9661b9c 驗過）
+// miku 審查探針 v4（2026-12-11，對 6458f27 驗過）
 // 假 disk 模組：本機暫存根目錄當磁碟，物件 API 讀寫檔案；exec 把命令裡的 /mnt/archil/disk 換成根目錄後
 // 交給真的 bash，所以 mkdir、mv、grep、rm -rf 的行為跟磁碟上一樣。不打 Archil API。
 // 用法：放到 test/ 之下，執行 npx vitest run test/miku-probe.test.ts --silent=false
@@ -118,13 +118,17 @@ const marker = () => (existsSync(markerPath()) ? readFileSync(markerPath(), "utf
 const ownerOf = async (f: FleetWorkspace) => (await f.artifactOwner(ARTIFACT))?.agent ?? null;
 const outcome = (p: Promise<unknown>) => p.then(() => "ok", (e: unknown) => `threw: ${String(e)}`);
 const claimJson = (agent: string) => JSON.stringify({ path: ARTIFACT, agent, acquiredAt: new Date().toISOString() });
-/** 注入在 mv 之後、驗身分之前：先清掉原路徑，再以 agent 重新 claim，並把當下原路徑的 owner 寫進 marker */
-const reclaimAfterMv = (agent: string) => ({
-  find: "2>/dev/null; then if grep -Fxq '",
-  replace:
-    `2>/dev/null; then rm -rf '${lockDir()}'; mkdir '${lockDir()}' && printf '%s' '${agent}' > '${lockDir()}/owner' && ` +
-    `printf '%s' '${claimJson(agent)}' > '${lockDir()}/claim.json'; ` +
-    `echo "path_owner=$(cat '${lockDir()}/owner' 2>/dev/null)" > '${h.diskRoot}/memory/p-marker.txt'; if grep -Fxq '`,
+/** 先清掉原路徑，再以 agent 重新 claim（模擬 force 破鎖加重領），並把當下原路徑的 owner 寫進 marker */
+const reclaimSnippet = (agent: string) =>
+  `rm -rf '${lockDir()}'; mkdir '${lockDir()}' && printf '%s' '${agent}' > '${lockDir()}/owner' && ` +
+  `printf '%s' '${claimJson(agent)}' > '${lockDir()}/claim.json'; ` +
+  `echo "path_owner=$(cat '${lockDir()}/owner' 2>/dev/null)" > '${h.diskRoot}/memory/p-marker.txt'; `;
+/** release 指令：grep 驗過身分之後、mv 之前 */
+const afterPreCheck = (agent: string) => ({ find: "2>/dev/null && [ ! -e '", replace: `2>/dev/null; ${reclaimSnippet(agent)}[ ! -e '` });
+/** release 指令：grep 驗身分之前 */
+const beforeCheck = (caller: string, agent: string) => ({
+  find: `if grep -Fxq '${caller}'`,
+  replace: `if ${reclaimSnippet(agent)}grep -Fxq '${caller}'`,
 });
 
 beforeEach(() => {
@@ -147,7 +151,7 @@ afterEach(() => {
   rmSync(h.root, { recursive: true, force: true });
 });
 
-describe("miku review probe v3", () => {
+describe("miku review probe v4", () => {
   it("P1 same-millisecond handoff collision", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-10T12:00:00.000Z"));
@@ -244,14 +248,16 @@ describe("miku review probe v3", () => {
     h.inject = { find: `> '${lockDir()}/claim.json'`, replace: `> /dev/null && echo injected-25a > '${h.diskRoot}/memory/p-marker.txt' && false` };
     const first = await f.claimArtifact(ARTIFACT, "agent-a");
     h.inject = null;
-    // 後續動作之前先量，之後量到的是別人 claim 或 release 之後的狀態
+    // 後續動作之前先量，之後量到的是別人 claim 之後的狀態
     const dirLeft = existsSync(lockPath());
-    const ownerFile = lockOwnerText();
-    const claimDoc = existsSync(join(lockPath(), "claim.json"));
     const byOther = await f.claimArtifact(ARTIFACT, "agent-b");
-    const own = await f.releaseArtifact(ARTIFACT, "agent-a");
+    // B 已經持有之後，A（claim 失敗的那位）非 force 的 release 應該被拒
+    const staleRelease = await f.releaseArtifact(ARTIFACT, "agent-a").then(
+      () => "released",
+      (e: unknown) => `threw: ${String(e)}`,
+    );
     console.log(
-      `P25a marker=${marker()} first=${JSON.stringify(first)} lock_dir_left=${dirLeft} owner_file_after_failure=${ownerFile} claim_doc_after_failure=${claimDoc} other=${JSON.stringify(byOther)} own_release_without_force=${own}`,
+      `P25a marker=${marker()} first=${JSON.stringify(first)} lock_dir_left_after_rollback=${dirLeft} other=${JSON.stringify(byOther)} release_by_failed_claimer=${staleRelease}`,
     );
   });
 
@@ -260,16 +266,15 @@ describe("miku review probe v3", () => {
     h.inject = { find: `> '${lockDir()}/owner'`, replace: `> /dev/null && echo injected-25b > '${h.diskRoot}/memory/p-marker.txt' && false` };
     const first = await f.claimArtifact(ARTIFACT, "agent-a");
     h.inject = null;
-    // 後續動作之前先量，之後量到的是別人 claim 或 release 之後的狀態
+    // 後續動作之前先量，之後量到的是別人 claim 之後的狀態
     const dirLeft = existsSync(lockPath());
-    const ownerFile = lockOwnerText();
-    const claimDoc = existsSync(join(lockPath(), "claim.json"));
     const byOther = await f.claimArtifact(ARTIFACT, "agent-b");
-    const own = await f.releaseArtifact(ARTIFACT, "agent-a");
-    const forced = await f.releaseArtifact(ARTIFACT, "agent-b", { force: true });
-    const after = await f.claimArtifact(ARTIFACT, "agent-b");
+    const staleRelease = await f.releaseArtifact(ARTIFACT, "agent-a").then(
+      () => "released",
+      (e: unknown) => `threw: ${String(e)}`,
+    );
     console.log(
-      `P25b marker=${marker()} first=${JSON.stringify(first)} lock_dir_left=${dirLeft} owner_file_after_failure=${ownerFile} claim_doc_after_failure=${claimDoc} other=${JSON.stringify(byOther)} own_release_without_force=${own} other_force_release=${forced} claim_after_force=${after.acquired}`,
+      `P25b marker=${marker()} first=${JSON.stringify(first)} lock_dir_left_after_rollback=${dirLeft} other=${JSON.stringify(byOther)} release_by_failed_claimer=${staleRelease}`,
     );
   });
 
@@ -353,10 +358,10 @@ describe("miku review probe v3", () => {
     );
   });
 
-  it("P14b owner releases; a force-break plus re-claim lands right after the mv", async () => {
+  it("P14b owner releases; a force-break plus re-claim lands between the pre-check and the mv", async () => {
     const f = new FleetWorkspace(CFG);
     await f.claimArtifact(ARTIFACT, "agent-a");
-    h.inject = reclaimAfterMv("agent-b");
+    h.inject = afterPreCheck("agent-b");
     const a = await f.releaseArtifact(ARTIFACT, "agent-a");
     h.inject = null;
     const pathOwner = lockOwnerText();
@@ -364,12 +369,12 @@ describe("miku review probe v3", () => {
     console.log(`P14b marker=${marker()} a_release=${a} lock_owner_now=${pathOwner} c_acquired=${c.acquired} leftovers=${leftovers()}`);
   });
 
-  it("P24 non-owner calls release; a third agent claims right after the mv", async () => {
+  it("P24 non-owner calls release; a third agent claims right before the ownership check", async () => {
     const a = new FleetWorkspace(CFG);
     const b = new FleetWorkspace(CFG);
     const c = new FleetWorkspace(CFG);
     const aResult = await a.claimArtifact(ARTIFACT, "agent-a");
-    h.inject = reclaimAfterMv("agent-c");
+    h.inject = beforeCheck("agent-b", "agent-c");
     const bResult = await b.releaseArtifact(ARTIFACT, "agent-b").then(
       () => "released",
       (e: unknown) => `threw: ${String(e)}`,
@@ -382,13 +387,13 @@ describe("miku review probe v3", () => {
     );
   });
 
-  it("P27 releasing dir name collides with a leftover: mv nests instead of replacing", async () => {
-    // Math.random 回 0 時 toString(36).slice(2, 10) 是空字串， releasing- 後面沒有亂數
+  it("P27 releasing dir name collides with a leftover: release refuses instead of nesting", async () => {
+    // Math.random 回 0 時 randomSuffix(8) 是 aaaaaaaa，可以造出同名的殘留目錄
     vi.spyOn(Math, "random").mockReturnValue(0);
     const f = new FleetWorkspace(CFG);
     await f.claimArtifact(ARTIFACT, "agent-a");
     // 模擬上一次 release 在 mv 之後、rm 之前死掉留下的目錄
-    mkdirSync(join(h.root, "memory/locks", `${LOCK_NAME}.releasing-`), { recursive: true });
+    mkdirSync(join(h.root, "memory/locks", `${LOCK_NAME}.releasing-aaaaaaaa`), { recursive: true });
     const first = await f.releaseArtifact(ARTIFACT, "agent-a");
     const ownerAtRoot = existsSync(join(lockPath(), "owner"));
     const nestedOwner = existsSync(join(lockPath(), LOCK_NAME, "owner"));
