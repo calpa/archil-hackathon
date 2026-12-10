@@ -35,6 +35,12 @@ const HANDOFFS_PREFIX = "memory/handoffs/";
 const AGENTS_PREFIX = "agents/";
 const DISK_ROOT = "/mnt/archil/disk";
 
+/** Exactly-n-chars random lowercase-alnum suffix. Never shorter, by construction. */
+function randomSuffix(length: number): string {
+  const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+  return Array.from({ length }, () => alphabet[Math.floor(Math.random() * 36)]).join("");
+}
+
 /** Convert an ISO timestamp into a filename-safe form (colons and dots become hyphens). */
 function stampOf(date: Date): string {
   return date.toISOString().replace(/[:.]/g, "-");
@@ -91,8 +97,7 @@ export class FleetWorkspace {
     const t = topicSchema.parse(topic);
     // Random suffix: two writes in the same millisecond must not overwrite each
     // other — append-only means nothing is ever lost, even to a clock collision.
-    const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
-    const suffix = Array.from({ length: 6 }, () => alphabet[Math.floor(Math.random() * 36)]).join("");
+    const suffix = randomSuffix(6);
     const key = `${HANDOFFS_PREFIX}${stampOf(new Date())}_${a}_${t}.${suffix}.md`;
     await (await this.disk()).putObject(key, content);
     return key;
@@ -233,7 +238,7 @@ export class FleetWorkspace {
     const claimJson = JSON.stringify(claim);
     const result = await this.client.exec({
       disks: { disk: { disk: this.diskId, conditional: true } },
-      command: `mkdir -p '${DISK_ROOT}/memory/locks' && mkdir '${lockDir}' 2>/dev/null && printf '%s' '${safeAgent}' > '${lockDir}/owner' && printf '%s' '${claimJson}' > '${lockDir}/claim.json' && echo ACQUIRED || echo HELD`,
+      command: `mkdir -p '${DISK_ROOT}/memory/locks'; if mkdir '${lockDir}' 2>/dev/null; then if printf '%s' '${safeAgent}' > '${lockDir}/owner' && printf '%s' '${claimJson}' > '${lockDir}/claim.json'; then echo ACQUIRED; else rm -rf '${lockDir}' 2>/dev/null; echo HELD; fi; else echo HELD; fi`,
     });
     if (!result.stdout.includes("ACQUIRED")) {
       return { acquired: false, owner: await this.artifactOwner(safePath) };
@@ -278,10 +283,10 @@ export class FleetWorkspace {
     // microseconds, not network latency. Ownership is checked against the
     // plain-text owner file, never against JSON formatting.
     // force skips the ownership check — callers must verify fleet health first.
-    const relDir = `${lockDir}.releasing-${Math.random().toString(36).slice(2, 10)}`;
+    const relDir = `${lockDir}.releasing-${randomSuffix(8)}`;
     const command = options.force
       ? `rm -rf '${lockDir}' && echo RELEASED`
-      : `if mv '${lockDir}' '${relDir}' 2>/dev/null; then if grep -Fxq '${safeAgent}' '${relDir}/owner' 2>/dev/null; then rm -rf '${relDir}' && echo RELEASED; else if [ ! -e '${lockDir}' ]; then mv '${relDir}' '${lockDir}'; fi; echo HELD; fi; else echo HELD; fi`;
+      : `if grep -Fxq '${safeAgent}' '${lockDir}/owner' 2>/dev/null && [ ! -e '${relDir}' ] && mv '${lockDir}' '${relDir}' 2>/dev/null; then rm -rf '${relDir}' && echo RELEASED; else echo HELD; fi`;
     const result = await this.client.exec({
       disks: { disk: { disk: this.diskId, conditional: true } },
       command,
