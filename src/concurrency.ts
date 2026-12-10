@@ -34,7 +34,7 @@ export function pathFromLockName(lockName: string): string | null {
 
 /** Object key of the claim document inside a lock directory (workspace-relative). */
 export function claimObjectKey(path: string): string {
-  return `workspace/.locks/${lockNameForPath(path)}/claim.json`;
+  return `memory/locks/${lockNameForPath(path)}/claim.json`;
 }
 
 export type AgentHealth = "live" | "stale" | "dead";

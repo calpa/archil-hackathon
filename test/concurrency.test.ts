@@ -38,7 +38,7 @@ describe("lockNameForPath / pathFromLockName", () => {
 
 describe("claimObjectKey", () => {
   it("places the claim document inside the lock directory", () => {
-    expect(claimObjectKey("exp1/pipeline.db")).toBe("workspace/.locks/exp1%2Fpipeline.db.lock/claim.json");
+    expect(claimObjectKey("exp1/pipeline.db")).toBe("memory/locks/exp1%2Fpipeline.db.lock/claim.json");
   });
 });
 

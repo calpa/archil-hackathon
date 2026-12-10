@@ -85,7 +85,7 @@ export const artifactClaimSchema = z.object({
 });
 export type ArtifactClaim = z.infer<typeof artifactClaimSchema>;
 
-const HANDOFF_FILE_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)_([a-z][a-z0-9-]*)_([a-z0-9][a-z0-9-]*)\.md$/;
+const HANDOFF_FILE_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)_([a-z][a-z0-9-]*)_([a-z0-9][a-z0-9-]*)(\.[a-z0-9]{6})?\.md$/;
 
 /** Convert writeHandoff's filename-safe timestamp back to an ISO timestamp. */
 export function isoFromHandoffStamp(stamp: string): string | null {

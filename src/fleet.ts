@@ -56,7 +56,7 @@ function stampOf(date: Date): string {
  */
 export class FleetWorkspace {
   private readonly client: Archil;
-  private diskPromise?: Promise<Disk>;
+  private diskPromise: Promise<Disk> | undefined;
   /** Archil disk id (`dsk-` followed by 16 hex characters). */
   readonly diskId: string;
 
@@ -69,9 +69,13 @@ export class FleetWorkspace {
     this.diskId = parsed.diskId;
   }
 
-  /** Lazily acquire the Disk handle (each instance connects at most once). */
+  /** Lazily acquire the Disk handle. Only successful connections are cached —
+   *  a rejected attempt must not permanently poison the instance. */
   private disk(): Promise<Disk> {
-    return (this.diskPromise ??= this.client.disks.get(this.diskId));
+    return (this.diskPromise ??= this.client.disks.get(this.diskId).catch((error) => {
+      this.diskPromise = undefined;
+      throw error;
+    }));
   }
 
   /**
@@ -85,7 +89,10 @@ export class FleetWorkspace {
   async writeHandoff(agent: string, topic: string, content: string): Promise<string> {
     const a = agentIdSchema.parse(agent);
     const t = topicSchema.parse(topic);
-    const key = `${HANDOFFS_PREFIX}${stampOf(new Date())}_${a}_${t}.md`;
+    // Random suffix: two writes in the same millisecond must not overwrite each
+    // other — append-only means nothing is ever lost, even to a clock collision.
+    const suffix = Math.random().toString(36).slice(2, 8);
+    const key = `${HANDOFFS_PREFIX}${stampOf(new Date())}_${a}_${t}.${suffix}.md`;
     await (await this.disk()).putObject(key, content);
     return key;
   }
@@ -109,10 +116,15 @@ export class FleetWorkspace {
         if (!obj.key.endsWith(".md")) continue;
         const parsedKey = parseHandoffKey(obj.key);
         if (!parsedKey) continue;
-        const note: HandoffNote = {
-          ...parsedKey,
-          content: new TextDecoder().decode(await disk.getObject(obj.key)),
-        };
+        let content: string;
+        try {
+          content = new TextDecoder().decode(await disk.getObject(obj.key));
+        } catch {
+          // A single unreadable object must not fail the whole list — same
+          // availability principle as corrupt notes.
+          continue;
+        }
+        const note: HandoffNote = { ...parsedKey, content };
         const checked = handoffNoteSchema.safeParse(note);
         if (checked.success) out.push(checked.data);
       }
@@ -148,11 +160,15 @@ export class FleetWorkspace {
     const out: AgentStatus[] = [];
     for (const obj of objects) {
       if (!obj.key.endsWith("status.json")) continue;
+      // Transport errors propagate: silently dropping a live agent's heartbeat
+      // is dangerous because claim-breaking treats a missing record as dead.
+      // Only corrupt *data* (bad JSON, schema mismatch) is skipped.
+      const raw = new TextDecoder().decode(await disk.getObject(obj.key));
       try {
-        const parsed = agentStatusSchema.safeParse(JSON.parse(new TextDecoder().decode(await disk.getObject(obj.key))));
+        const parsed = agentStatusSchema.safeParse(JSON.parse(raw));
         if (parsed.success) out.push(parsed.data);
       } catch {
-        // Bad JSON: skip, same reasoning as above
+        // Bad JSON: skip this record only
       }
     }
     return out;
@@ -200,10 +216,10 @@ export class FleetWorkspace {
   ): Promise<{ acquired: true; claim: ArtifactClaim } | { acquired: false; owner: ArtifactClaim | null }> {
     const safePath = artifactPathSchema.parse(path);
     const safeAgent = agentIdSchema.parse(agent);
-    const lockDir = `${DISK_ROOT}/workspace/.locks/${lockNameForPath(safePath)}`;
+    const lockDir = `${DISK_ROOT}/memory/locks/${lockNameForPath(safePath)}`;
     const result = await this.client.exec({
       disks: { disk: { disk: this.diskId, conditional: true } },
-      command: `mkdir -p '${DISK_ROOT}/workspace/.locks' && mkdir '${lockDir}' 2>/dev/null && echo ACQUIRED || echo HELD`,
+      command: `mkdir -p '${DISK_ROOT}/memory/locks' && mkdir '${lockDir}' 2>/dev/null && echo ACQUIRED || echo HELD`,
     });
     if (!result.stdout.includes("ACQUIRED")) {
       return { acquired: false, owner: await this.artifactOwner(safePath) };
@@ -213,7 +229,18 @@ export class FleetWorkspace {
       agent: safeAgent,
       acquiredAt: new Date().toISOString(),
     });
-    await (await this.disk()).putObject(claimObjectKey(safePath), JSON.stringify(claim, null, 2));
+    try {
+      await (await this.disk()).putObject(claimObjectKey(safePath), JSON.stringify(claim, null, 2));
+    } catch (error) {
+      // Roll back the mkdir: an orphaned lock without a claim document would
+      // wedge the artifact for everyone (acquired:false with owner:null, and
+      // non-force release refusing to touch it).
+      await this.client.exec({
+        disks: { disk: { disk: this.diskId, conditional: true } },
+        command: `rm -rf '${lockDir}'`,
+      }).catch(() => undefined);
+      throw error;
+    }
     return { acquired: true, claim };
   }
 
@@ -239,24 +266,34 @@ export class FleetWorkspace {
    * check fleet health first (see `classifyAgent`/`isClaimBreakable` in
    * concurrency.ts) and pass `force: true`.
    *
-   * @returns true when the lock was removed, false when there was nothing to release
+   * @returns true when the lock was removed. Non-force returns false when the lock is not
+   *        held by you (or does not exist); force is idempotent cleanup and returns true whenever
+   *        the path is clear afterwards, including when there was nothing to remove.
    */
   async releaseArtifact(path: string, agent: string, options: { force?: boolean } = {}): Promise<boolean> {
     const safePath = artifactPathSchema.parse(path);
     const safeAgent = agentIdSchema.parse(agent);
-    const owner = await this.artifactOwner(safePath);
-    if (!owner) {
-      // No claim document: either unclaimed, or the owner died between mkdir and
-      // writing the claim. With force, still try to remove the lock directory.
-      if (!options.force) return false;
-    } else if (owner.agent !== safeAgent && !options.force) {
-      throw new Error(`artifact ${safePath} is owned by ${owner.agent}, not ${safeAgent}`);
-    }
-    const lockDir = `${DISK_ROOT}/workspace/.locks/${lockNameForPath(safePath)}`;
+    const lockDir = `${DISK_ROOT}/memory/locks/${lockNameForPath(safePath)}`;
+    // Compare-and-delete inside a single exec: checking ownership and deleting
+    // in separate round trips would leave a window in which a broken-and-
+    // reclaimed lock gets deleted out from under its new owner. The residual
+    // intra-shell window is microseconds, not network latency.
+    // force skips the ownership check — callers must verify fleet health first.
+    const command = options.force
+      ? `rm -rf '${lockDir}' && echo RELEASED`
+      : `if grep -Fq '"agent": "${safeAgent}"' '${lockDir}/claim.json' 2>/dev/null; then rm -rf '${lockDir}' && echo RELEASED; else echo HELD; fi`;
     const result = await this.client.exec({
       disks: { disk: { disk: this.diskId, conditional: true } },
-      command: `rm -rf '${lockDir}' && echo RELEASED`,
+      command,
     });
-    return result.stdout.includes("RELEASED");
+    if (result.stdout.includes("RELEASED")) return true;
+    if (!options.force) {
+      // Error path only: read the owner to explain why the release was refused.
+      const owner = await this.artifactOwner(safePath);
+      if (owner && owner.agent !== safeAgent) {
+        throw new Error(`artifact ${safePath} is owned by ${owner.agent}, not ${safeAgent}`);
+      }
+    }
+    return false;
   }
 }

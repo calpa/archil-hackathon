@@ -20,6 +20,9 @@ function fakeFactory() {
         async stop() {
           stopCount += 1;
         },
+        async exec() {
+          return { stdout: "", stderr: "", exitCode: 0 };
+        },
       };
     },
   };
@@ -77,5 +80,13 @@ describe("withSandbox", () => {
     const { factory, calls } = fakeFactory();
     await withSandbox(factory, { ...base, diskId: "dsk-0000000000000000" }, async () => null);
     expect(calls[0]?.request.mounts).toEqual([{ disk: "dsk-0000000000000000" }]);
+  });
+});
+
+describe("withSandbox idle passthrough", () => {
+  it("forwards idleTtlSeconds to the platform when given", async () => {
+    const { factory, calls } = fakeFactory();
+    await withSandbox(factory, { ...base, idleTtlSeconds: 120 }, async () => null);
+    expect(calls[0]?.request.idleTtlSeconds).toBe(120);
   });
 });

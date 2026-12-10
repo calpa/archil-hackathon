@@ -37,6 +37,8 @@ export const sandboxSpecSchema = z.object({
     .min(MIN_SANDBOX_TTL_SECONDS)
     .max(MAX_SANDBOX_TTL_SECONDS),
   onTimeout: z.enum(["pause", "delete"]).default("pause"),
+  /** Seconds without a direct process connection before the platform pauses the sandbox. Zero disables. */
+  idleTtlSeconds: z.number().int().min(0).optional(),
   diskId: z.string().regex(/^dsk-[0-9a-f]{16}$/).optional(),
 });
 export type SandboxSpec = z.infer<typeof sandboxSpecSchema>;
@@ -44,6 +46,7 @@ export type SandboxSpec = z.infer<typeof sandboxSpecSchema>;
 /** Minimal structural interface of the SDK pieces withSandbox needs, so tests can inject fakes. */
 export interface SandboxLike {
   stop(): Promise<unknown>;
+  exec(command: string): Promise<{ stdout: string; stderr: string; exitCode: number }>;
 }
 
 export interface SandboxFactoryLike {
@@ -71,6 +74,7 @@ export async function withSandbox<T>(
     memSizeMiB: spec.memSizeMiB,
     maxTtlSeconds: spec.ttlSeconds,
     onTimeout: spec.onTimeout,
+    ...(spec.idleTtlSeconds !== undefined ? { idleTtlSeconds: spec.idleTtlSeconds } : {}),
     ...(spec.diskId ? { mounts: [{ disk: spec.diskId }] } : {}),
   });
   try {
