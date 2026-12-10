@@ -54,6 +54,37 @@ export const workspaceSubdirSchema = z
 /** Shell command body accepted by execInWorkspace; Archil exec accepts at most 100 KiB per command. */
 export const execCommandSchema = z.string().min(1).max(100 * 1024);
 
+const cleanRelativePath = (value: string): boolean =>
+  value.length > 0 &&
+  value
+    .split("/")
+    .every((segment) => segment !== "." && segment !== ".." && /^[A-Za-z0-9._-]+$/.test(segment));
+
+/**
+ * Workspace-relative artifact path (e.g. `exp1/pipeline.db`).
+ * Same character discipline as workspaceSubdirSchema, but never empty and never
+ * ending in a slash: an artifact is a file, not a directory.
+ */
+export const artifactPathSchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .refine(
+    (value) => !value.startsWith("/") && !value.endsWith("/") && cleanRelativePath(value),
+    "artifact path must be a clean workspace-relative file path",
+  );
+
+/**
+ * Ownership claim for a workspace artifact. Stored as JSON inside the artifact's
+ * lock directory; single-writer safety for SQLite-class artifacts depends on it.
+ */
+export const artifactClaimSchema = z.object({
+  path: artifactPathSchema,
+  agent: agentIdSchema,
+  acquiredAt: z.iso.datetime(),
+});
+export type ArtifactClaim = z.infer<typeof artifactClaimSchema>;
+
 const HANDOFF_FILE_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)_([a-z][a-z0-9-]*)_([a-z0-9][a-z0-9-]*)\.md$/;
 
 /** Convert writeHandoff's filename-safe timestamp back to an ISO timestamp. */

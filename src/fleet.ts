@@ -15,6 +15,8 @@ import { Archil, type Disk } from "disk";
 import {
   agentIdSchema,
   agentStatusSchema,
+  artifactClaimSchema,
+  artifactPathSchema,
   execCommandSchema,
   fleetConfigSchema,
   handoffNoteSchema,
@@ -22,10 +24,12 @@ import {
   topicSchema,
   workspaceSubdirSchema,
   type AgentStatus,
+  type ArtifactClaim,
   type ExecResult,
   type FleetConfig,
   type HandoffNote,
 } from "./schemas.ts";
+import { claimObjectKey, lockNameForPath } from "./concurrency.ts";
 
 const HANDOFFS_PREFIX = "memory/handoffs/";
 const AGENTS_PREFIX = "agents/";
@@ -172,5 +176,86 @@ export class FleetWorkspace {
       disks: { disk: { disk: this.diskId, conditional: true } },
       command: `mkdir -p '${dir}' && cd '${dir}' && { ${safeCommand}\n} < /dev/null`,
     });
+  }
+
+  /**
+   * Claim exclusive ownership of a workspace artifact before writing it.
+   *
+   * SQLite-class artifacts must never have two concurrent writers: file locks
+   * are unreliable across independent exec containers, so ownership is
+   * coordinated explicitly. The atomic primitive is `mkdir` inside exec —
+   * it either creates the lock directory or fails because it already exists,
+   * with no read-modify-write window.
+   *
+   * Protocol for writers: claim → write → handoff (or release). Never write
+   * an artifact you do not own.
+   *
+   * @returns `{ acquired: true, claim }` on success, or `{ acquired: false, owner }`
+   *          where owner is the current claim if one is recorded
+   */
+  async claimArtifact(
+    path: string,
+    agent: string,
+  ): Promise<{ acquired: true; claim: ArtifactClaim } | { acquired: false; owner: ArtifactClaim | null }> {
+    const safePath = artifactPathSchema.parse(path);
+    const safeAgent = agentIdSchema.parse(agent);
+    const lockDir = `${DISK_ROOT}/workspace/.locks/${lockNameForPath(safePath)}`;
+    const result = await this.client.exec({
+      disks: { disk: { disk: this.diskId, conditional: true } },
+      command: `mkdir -p '${DISK_ROOT}/workspace/.locks' && mkdir '${lockDir}' 2>/dev/null && echo ACQUIRED || echo HELD`,
+    });
+    if (!result.stdout.includes("ACQUIRED")) {
+      return { acquired: false, owner: await this.artifactOwner(safePath) };
+    }
+    const claim: ArtifactClaim = artifactClaimSchema.parse({
+      path: safePath,
+      agent: safeAgent,
+      acquiredAt: new Date().toISOString(),
+    });
+    await (await this.disk()).putObject(claimObjectKey(safePath), JSON.stringify(claim, null, 2));
+    return { acquired: true, claim };
+  }
+
+  /**
+   * Read the current ownership claim of an artifact, or null when it is
+   * unclaimed or the claim document is missing/corrupt.
+   */
+  async artifactOwner(path: string): Promise<ArtifactClaim | null> {
+    const safePath = artifactPathSchema.parse(path);
+    try {
+      const raw = new TextDecoder().decode(await (await this.disk()).getObject(claimObjectKey(safePath)));
+      const parsed = artifactClaimSchema.safeParse(JSON.parse(raw));
+      return parsed.success ? parsed.data : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Release an artifact claim. Only the recorded owner may release it —
+   * passing another agent's id is an error, not a no-op, because silent
+   * failure here would hide protocol bugs. To break a dead owner's claim,
+   * check fleet health first (see `classifyAgent`/`isClaimBreakable` in
+   * concurrency.ts) and pass `force: true`.
+   *
+   * @returns true when the lock was removed, false when there was nothing to release
+   */
+  async releaseArtifact(path: string, agent: string, options: { force?: boolean } = {}): Promise<boolean> {
+    const safePath = artifactPathSchema.parse(path);
+    const safeAgent = agentIdSchema.parse(agent);
+    const owner = await this.artifactOwner(safePath);
+    if (!owner) {
+      // No claim document: either unclaimed, or the owner died between mkdir and
+      // writing the claim. With force, still try to remove the lock directory.
+      if (!options.force) return false;
+    } else if (owner.agent !== safeAgent && !options.force) {
+      throw new Error(`artifact ${safePath} is owned by ${owner.agent}, not ${safeAgent}`);
+    }
+    const lockDir = `${DISK_ROOT}/workspace/.locks/${lockNameForPath(safePath)}`;
+    const result = await this.client.exec({
+      disks: { disk: { disk: this.diskId, conditional: true } },
+      command: `rm -rf '${lockDir}' && echo RELEASED`,
+    });
+    return result.stdout.includes("RELEASED");
   }
 }

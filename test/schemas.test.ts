@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
 import {
   agentIdSchema,
   agentStatusSchema,
+  artifactClaimSchema,
+  artifactPathSchema,
   execCommandSchema,
   fleetConfigSchema,
   handoffNoteSchema,
@@ -106,5 +108,29 @@ describe("execCommandSchema", () => {
   it("rejects empty commands and commands over 100 KiB", () => {
     expect(execCommandSchema.safeParse("").success).toBe(false);
     expect(execCommandSchema.safeParse("x".repeat(100 * 1024 + 1)).success).toBe(false);
+  });
+});
+
+describe("artifactPathSchema", () => {
+  it("accepts clean workspace-relative file paths", () => {
+    for (const ok of ["exp1/pipeline.db", "render.exr", "a/b/c-d_e.f"])
+      expect(artifactPathSchema.parse(ok)).toBe(ok);
+  });
+  it("rejects empty, directory-like, traversal, and unsafe paths", () => {
+    for (const bad of ["", "exp1/", "/abs", "../etc", "exp1/../etc", "a b.txt", "exp1;rm", "exp1$(id)"])
+      expect(artifactPathSchema.safeParse(bad).success).toBe(false);
+  });
+});
+
+describe("artifactClaimSchema", () => {
+  it("accepts a complete claim", () => {
+    const c = { path: "exp1/pipeline.db", agent: "agent-a", acquiredAt: "2026-12-10T09:00:00.000Z" };
+    expect(artifactClaimSchema.parse(c).agent).toBe("agent-a");
+  });
+  it("rejects missing fields and bad timestamps", () => {
+    expect(artifactClaimSchema.safeParse({ path: "exp1/pipeline.db", agent: "agent-a" }).success).toBe(false);
+    expect(
+      artifactClaimSchema.safeParse({ path: "exp1/pipeline.db", agent: "agent-a", acquiredAt: "soon" }).success,
+    ).toBe(false);
   });
 });

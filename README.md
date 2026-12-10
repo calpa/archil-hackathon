@@ -50,11 +50,10 @@ The demo runs three acts:
 
 Core APIs are in `src/fleet.ts`:
 
-- `writeHandoff`
-- `listHandoffs`
-- `checkIn`
-- `fleetStatus`
-- `execInWorkspace`
+- `writeHandoff` / `listHandoffs` — append-only handoff notes
+- `checkIn` / `fleetStatus` — agent heartbeats
+- `execInWorkspace` — serverless compute inside the shared workspace
+- `claimArtifact` / `releaseArtifact` / `artifactOwner` — single-writer artifact ownership
 
 ## Validation results
 
@@ -69,6 +68,21 @@ Measured on 2026-12-09 against a Developer-plan disk in `aws-us-east-1`:
 
 Architectural conclusion: keep compute inside exec or sandboxes, use the object API for small coordination artifacts, and let containers produce or consume large files locally.
 
+## Concurrency model: artifact ownership
+
+SQLite-class artifacts must never have two concurrent writers: file locks are unreliable across independent exec containers. The workspace therefore coordinates ownership explicitly:
+
+1. A writer calls `claimArtifact(path, agent)` before writing. The atomic primitive is `mkdir` inside exec — it either creates the lock directory or fails because it already exists, with no read-modify-write window.
+2. The claim is recorded as a small JSON document inside the lock directory.
+3. Writers hand off or call `releaseArtifact` when done. Only the recorded owner may release.
+4. Dead owners: heartbeat freshness is classified by `classifyAgent`/`fleetHealth` (pure functions in `src/concurrency.ts`), and `isClaimBreakable` decides when a claim may be force-broken — never for live or stale owners, never for brand-new claims.
+
+The end-to-end demo exercises this protocol: agent-b's concurrent claim while agent-a owns the artifact is rejected, and ownership transfers cleanly through the handoff.
+
+## Sandbox cost discipline
+
+The platform natively supports `maxTtlSeconds`, `idleTtlSeconds`, and `onTimeout` at sandbox creation time. `src/sandbox.ts` wraps this in a strict contract: **no code path may create a sandbox without a hard lifetime** (missing TTL is a type error; an invalid one fails zod validation before anything is created), and `withSandbox` stops the sandbox in a `finally` block even when the work throws. Lifetimes are capped at one hour.
+
 ## Quality gates
 
 ```bash
@@ -82,7 +96,8 @@ The codebase uses strict TypeScript and zod validation at both write and read bo
 ## Repository layout
 
 ```text
-src/                  FleetWorkspace API and zod contracts
+src/                  FleetWorkspace API, zod contracts, concurrency
+                      protocol, TTL-enforced sandbox lifecycle
 test/                 Contract tests; no live Archil calls
 scripts/demo-fleet.mjs
                       End-to-end shared workspace demo
@@ -109,3 +124,5 @@ Measured validation cost was below $0.01. The important cost constraint is sandb
 - Handoff object keys are append-only for auditability.
 - Agent ids, handoff topics, workspace subdirectories, and exec command length are validated before use.
 - Workspace subdirectory validation rejects path traversal and shell metacharacters.
+- Artifact paths share the same character discipline, which keeps every lock path shell-safe by construction.
+- Artifact claims serialize write access to SQLite-class shared artifacts.
