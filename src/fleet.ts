@@ -235,9 +235,13 @@ export class FleetWorkspace {
     // see a half-written lock, and a claimant whose write fails only ever removes
     // its own candidate, never another agent's lock. `mv -T` is GNU coreutils
     // (verified on 9.12): without -T, mv into an existing directory would nest.
-    // Requires every claimant to use this protocol — rename can replace an EMPTY
-    // directory, so a legacy mkdir-first claimant's half-written lock could be
-    // overwritten. Linux exec environment; live-validation on the disk pending.
+    // The publish is guarded twice: a `[ ! -e ]` pre-check refuses to replace even
+    // an EMPTY lock directory (rename would otherwise replace one, which matters
+    // for mixed-version fleets where a legacy mkdir-first claimant's half-written
+    // lock is empty), and a failed mv is reported as HELD only when the lock path
+    // actually exists afterwards — a publish that failed for environmental reasons
+    // with no lock present is an error, not contention. Linux exec environment;
+    // live-validation on the disk pending.
     // The owner file is plain text because grep must not depend on JSON
     // formatting — compact JSON writers (Python, CLI) produce different layouts
     // than JSON.stringify(x, null, 2). Values are charset-validated, so
@@ -246,11 +250,11 @@ export class FleetWorkspace {
     const candDir = `${lockDir}.claiming-${randomSuffix(8)}`;
     const result = await this.client.exec({
       disks: { disk: { disk: this.diskId, conditional: true } },
-      command: `mkdir -p '${DISK_ROOT}/memory/locks'; rm -rf '${candDir}' 2>/dev/null; if mkdir '${candDir}' 2>/dev/null && printf '%s' '${safeAgent}' > '${candDir}/owner' 2>/dev/null && printf '%s' '${claimJson}' > '${candDir}/claim.json' 2>/dev/null; then if mv -T '${candDir}' '${lockDir}' 2>/dev/null; then echo ACQUIRED; else rm -rf '${candDir}' 2>/dev/null; echo HELD; fi; else rm -rf '${candDir}' 2>/dev/null; echo ERROR; fi`,
+      command: `mkdir -p '${DISK_ROOT}/memory/locks'; rm -rf '${candDir}' 2>/dev/null; if mkdir '${candDir}' 2>/dev/null && printf '%s' '${safeAgent}' > '${candDir}/owner' 2>/dev/null && printf '%s' '${claimJson}' > '${candDir}/claim.json' 2>/dev/null; then if [ ! -e '${lockDir}' ] && mv -T '${candDir}' '${lockDir}' 2>/dev/null; then echo ACQUIRED; else rm -rf '${candDir}' 2>/dev/null; if [ -e '${lockDir}' ]; then echo HELD; else echo ERROR; fi; fi; else rm -rf '${candDir}' 2>/dev/null; echo ERROR; fi`,
     });
     if (!result.stdout.includes("ACQUIRED")) {
       if (result.stdout.includes("ERROR")) {
-        throw new Error(`claim write failed for ${safePath}; candidate cleaned up, no lock was created, safe to retry`);
+        throw new Error(`claim failed before publish for ${safePath}; no lock was created, safe to retry`);
       }
       return { acquired: false, owner: await this.artifactOwner(safePath) };
     }

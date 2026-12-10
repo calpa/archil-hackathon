@@ -1,5 +1,5 @@
-// miku 審查探針 v6（2026-12-11，對 a866068 驗過）；本repo版經 devin 改編：P28a/P28b 注入點改到
-// mv -T 候選目錄版 claim 的新指令形狀，證明修復後的行為；harness 的 PATH 加 gnubin 讓 mv -T 語意與 Linux 一致
+// miku 審查探針 v7（2026-12-11，對 c28b82d 驗過；claim 改用 mv -T）；本 repo 版經 devin 改編：
+// P29c/P29d 注入點重打到 [ ! -e ] 守衛版的新指令，harness 的 PATH 內建 gnubin
 // 假 disk 模組：本機暫存根目錄當磁碟，物件 API 讀寫檔案；exec 把命令裡的 /mnt/archil/disk 換成根目錄後
 // 交給真的 bash，所以 mkdir、mv、grep、rm -rf 的行為跟磁碟上一樣。不打 Archil API。
 // 用法：放到 test/ 之下，執行 npx vitest run test/miku-probe.test.ts --silent=false
@@ -8,7 +8,7 @@
 //       有掛鉤或注入的案（P14b、P24、P25、P27）同一行都帶觸發證據；假磁碟證不了的尾段標 fake_only。
 // 對應：P1 P21 P23 P2 P3 handoff、P4 P5 P7 P8 讀取與快取、P9 P10 強制破鎖、P11 exec 包裝、
 //       P12 P15 withSandbox、P13 P14 P14b P18 P24 P27 release、P19 P25 P26 claim
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it, vi } from "vitest";
@@ -106,8 +106,6 @@ vi.mock("disk", async () => {
         const patched = h.inject2 ? once.replace(h.inject2.find, h.inject2.replace) : once;
         const r = spawnSync("bash", ["-c", patched.replaceAll(h.diskRoot, h.root)], {
           encoding: "utf8",
-          // claim uses `mv -T` (GNU coreutils, present in the Linux exec environment);
-          // macOS mv is BSD, so the harness puts gnubin first when coreutils is installed
           env: { ...process.env, PATH: `/opt/homebrew/opt/coreutils/libexec/gnubin:${process.env.PATH}` },
         });
         return { stdout: r.stdout ?? "", stderr: r.stderr ?? "", exitCode: r.status ?? 1 };
@@ -123,7 +121,8 @@ const markerPath = () => join(h.root, "memory/p-marker.txt");
 /** 直接讀鎖目錄裡的 owner 檔，不經物件 API */
 const lockOwnerText = () => (existsSync(join(lockPath(), "owner")) ? readFileSync(join(lockPath(), "owner"), "utf8").trim() : null);
 const leftovers = () => readdirSync(join(h.root, "memory/locks")).filter((n) => n.includes(".releasing-")).length;
-const candLeftovers = () => readdirSync(join(h.root, "memory/locks")).filter((n) => n.includes(".claiming-")).length;
+/** 還沒發布的候選目錄數 */
+const candLeft = () => readdirSync(join(h.root, "memory/locks")).filter((n) => n.includes(".claiming-")).length;
 const marker = () => (existsSync(markerPath()) ? readFileSync(markerPath(), "utf8").trim().split("\n").join(" | ") : "hook did not run");
 const ownerOf = async (f: FleetWorkspace) => (await f.artifactOwner(ARTIFACT))?.agent ?? null;
 const outcome = (p: Promise<unknown>) => p.then(() => "ok", (e: unknown) => `threw: ${String(e)}`);
@@ -162,7 +161,7 @@ afterEach(() => {
   rmSync(h.root, { recursive: true, force: true });
 });
 
-describe("miku review probe v6", () => {
+describe("miku review probe v7", () => {
   it("P1 same-millisecond handoff collision", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-10T12:00:00.000Z"));
@@ -254,30 +253,32 @@ describe("miku review probe v6", () => {
     );
   });
 
-  it("P25a claim exec fails after mkdir (claim.json write fails)", async () => {
+  it("P25a candidate write fails (claim.json write fails)", async () => {
     const f = new FleetWorkspace(CFG);
-    h.inject = { find: `> '${lockDir()}/claim.json'`, replace: `> /dev/null && echo injected-25a > '${h.diskRoot}/memory/p-marker.txt' && false` };
-    // 564f3cb 起，寫入失敗印 ERROR：client 丟例外，並保證鎖已 rollback
+    h.inject = { find: "/claim.json' 2>/dev/null; then if mv -T '", replace: `/claim.json' 2>/dev/null && { echo injected-25a > '${h.diskRoot}/memory/p-marker.txt'; false; }; then if mv -T '` };
+    // c28b82d 起，候選目錄寫失敗印 ERROR：client 丟例外，只清自己的候選目錄
     const first = await outcome(f.claimArtifact(ARTIFACT, "agent-a"));
     h.inject = null;
     // 後續動作之前先量，之後量到的是別人 claim 之後的狀態
     const dirLeft = existsSync(lockPath());
+    const candAfter = candLeft();
     const retry = await f.claimArtifact(ARTIFACT, "agent-a");
     console.log(
-      `P25a marker=${marker()} first=${first} lock_dir_left_after_rollback=${dirLeft} same_agent_retry_acquired=${retry.acquired}`,
+      `P25a marker=${marker()} first=${first} lock_dir_left_after_rollback=${dirLeft} cand_left_after_failure=${candAfter} same_agent_retry_acquired=${retry.acquired}`,
     );
   });
 
-  it("P25b claim exec fails after mkdir (owner write fails)", async () => {
+  it("P25b candidate write fails (owner write fails)", async () => {
     const f = new FleetWorkspace(CFG);
-    h.inject = { find: `> '${lockDir()}/owner'`, replace: `> /dev/null && echo injected-25b > '${h.diskRoot}/memory/p-marker.txt' && false` };
+    h.inject = { find: `&& printf '%s' 'agent-a' > '`, replace: `&& { echo injected-25b > '${h.diskRoot}/memory/p-marker.txt'; false; } && printf '%s' 'agent-a' > '` };
     const first = await outcome(f.claimArtifact(ARTIFACT, "agent-a"));
     h.inject = null;
     // 後續動作之前先量，之後量到的是別人 claim 之後的狀態
     const dirLeft = existsSync(lockPath());
+    const candAfter = candLeft();
     const byOther = await f.claimArtifact(ARTIFACT, "agent-b");
     console.log(
-      `P25b marker=${marker()} first=${first} lock_dir_left_after_rollback=${dirLeft} other_acquired=${byOther.acquired}`,
+      `P25b marker=${marker()} first=${first} lock_dir_left_after_rollback=${dirLeft} cand_left_after_failure=${candAfter} other_acquired=${byOther.acquired}`,
     );
   });
 
@@ -472,34 +473,62 @@ describe("miku review probe v6", () => {
       `P15 idle_300_forwarded=${"idleTtlSeconds" in requests[0]!} idle_0_forwarded=${requests[1]!.idleTtlSeconds} absent_when_omitted=${!("idleTtlSeconds" in requests[2]!)}`,
     );
   });
-  it("P28a another exec force-breaks and re-claims between the mkdir and the owner write of a claim", async () => {
+  it("P28a another exec force-breaks and re-claims while a claim is still in its candidate directory", async () => {
     const f = new FleetWorkspace(CFG);
-    h.inject = { find: "2>/dev/null; then if mv -T", replace: `2>/dev/null; then ${reclaimSnippet("agent-b")}if mv -T` };
+    h.inject = { find: "then if [ ! -e '", replace: `then ${reclaimSnippet("agent-b")}if [ ! -e '` };
     const a = await f.claimArtifact(ARTIFACT, "agent-a");
     // 後續動作之前先量
     const ownerFile = lockOwnerText();
     const claimAgent = await ownerOf(f);
+    const candAfter = candLeft();
     h.inject = null;
     const bRelease = await outcome(f.releaseArtifact(ARTIFACT, "agent-b"));
     console.log(
-      `P28a marker=${marker()} a_acquired=${a.acquired} owner_file_after=${ownerFile} claim_via_object_api=${claimAgent} b_release_without_force=${bRelease} leftovers=${leftovers()} cand_left=${candLeftovers()}`,
+      `P28a marker=${marker()} a_acquired=${a.acquired} a_sees_owner=${a.acquired ? "n/a" : JSON.stringify(a.owner)} owner_file_after=${ownerFile} claim_via_object_api=${claimAgent} b_release_without_force=${bRelease} cand_left=${candAfter}`,
     );
   });
 
-  it("P28b same interleave, then the first claimer's owner write fails: its rollback removes the re-claimer's lock", async () => {
+  it("P28b same interleave, then the first claimer's owner write fails: only its own candidate is removed", async () => {
     const f = new FleetWorkspace(CFG);
-    // 重領注入在 rollback 分支裡、清候選目錄之前；owner 寫入注入成不可能的路徑所以失敗
-    h.inject = { find: "echo ERROR", replace: `${reclaimSnippet("agent-b")}echo ERROR` };
-    h.inject2 = { find: "/owner' 2>/dev/null", replace: "/no-such-dir/owner' 2>/dev/null" };
+    h.inject = { find: "memory/locks'; rm -rf '", replace: `memory/locks'; ${reclaimSnippet("agent-b")}rm -rf '` };
+    // 第一個 claimer 的 owner 寫入失敗，走到候選目錄的 else 分支
+    h.inject2 = { find: `&& printf '%s' 'agent-a' > '`, replace: `&& false && printf '%s' 'agent-a' > '` };
     const a = await outcome(f.claimArtifact(ARTIFACT, "agent-a"));
     h.inject = null;
     h.inject2 = null;
     // 後續動作之前先量
-    const dirLeft = existsSync(lockPath());
-    const ownerFile = lockOwnerText();
+    const bLockSurvives = lockOwnerText() === "agent-b";
+    const claimAgent = await ownerOf(f);
+    const candAfter = candLeft();
     const c = await f.claimArtifact(ARTIFACT, "agent-c");
     console.log(
-      `P28b marker=${marker()} a=${a} b_lock_survives=${dirLeft} owner_file_after_rollback=${ownerFile} c_acquired=${c.acquired} cand_left=${candLeftovers()}`,
+      `P28b marker=${marker()} a=${a} b_lock_survives=${bLockSurvives} claim_via_object_api=${claimAgent} c_acquired=${c.acquired} cand_left=${candAfter}`,
+    );
+  });
+
+  it("P29c publish step fails while nobody holds the lock (locks dir made read-only)", async () => {
+    const f = new FleetWorkspace(CFG);
+    h.inject = { find: "then if [ ! -e '", replace: `then chmod 555 '${h.diskRoot}/memory/locks' && echo injected-29c > '${h.diskRoot}/memory/p-marker.txt'; if [ ! -e '` };
+    const a = await outcome(f.claimArtifact(ARTIFACT, "agent-a"));
+    h.inject = null;
+    // 後續動作之前先量：沒有人持有鎖
+    const lockExists = existsSync(lockPath());
+    const candAfterFailure = candLeft();
+    chmodSync(join(h.root, "memory/locks"), 0o755);
+    const retry = await f.claimArtifact(ARTIFACT, "agent-a");
+    console.log(
+      `P29c marker=${marker()} a=${a} lock_exists=${lockExists} cand_left_after_failure=${candAfterFailure} retry_acquired_after_chmod_back=${retry.acquired}`,
+    );
+  });
+
+  it("P29d mixed versions: a legacy mkdir-first claimant's empty lock dir is replaced by the candidate, then its writes land inside", async () => {
+    const f = new FleetWorkspace(CFG);
+    // 舊版 client 在我們發布之前完成 mkdir 與寫入；[ ! -e ] 守衛必須拒絕
+    h.inject = { find: "then if [ ! -e '", replace: `then mkdir '${lockDir()}' 2>/dev/null && printf '%s' 'legacy' > '${lockDir()}/owner' && printf '%s' '${claimJson("legacy")}' > '${lockDir()}/claim.json'; echo legacy_done > '${h.diskRoot}/memory/p-marker.txt'; if [ ! -e '` };
+    const a = await f.claimArtifact(ARTIFACT, "agent-a");
+    h.inject = null;
+    console.log(
+      `P29d marker=${marker()} a_acquired=${a.acquired} owner_file_after=${lockOwnerText()} claim_via_object_api=${await ownerOf(f)} cand_left=${candLeft()}`,
     );
   });
 });
