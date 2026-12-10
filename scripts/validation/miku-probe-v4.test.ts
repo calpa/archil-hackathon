@@ -246,7 +246,7 @@ describe("miku review probe v4", () => {
   it("P25a claim exec fails after mkdir (claim.json write fails)", async () => {
     const f = new FleetWorkspace(CFG);
     h.inject = { find: `> '${lockDir()}/claim.json'`, replace: `> /dev/null && echo injected-25a > '${h.diskRoot}/memory/p-marker.txt' && false` };
-    const first = await f.claimArtifact(ARTIFACT, "agent-a");
+    const first = await outcome(f.claimArtifact(ARTIFACT, "agent-a"));
     h.inject = null;
     // 後續動作之前先量，之後量到的是別人 claim 之後的狀態
     const dirLeft = existsSync(lockPath());
@@ -264,7 +264,7 @@ describe("miku review probe v4", () => {
   it("P25b claim exec fails after mkdir (owner write fails)", async () => {
     const f = new FleetWorkspace(CFG);
     h.inject = { find: `> '${lockDir()}/owner'`, replace: `> /dev/null && echo injected-25b > '${h.diskRoot}/memory/p-marker.txt' && false` };
-    const first = await f.claimArtifact(ARTIFACT, "agent-a");
+    const first = await outcome(f.claimArtifact(ARTIFACT, "agent-a"));
     h.inject = null;
     // 後續動作之前先量，之後量到的是別人 claim 之後的狀態
     const dirLeft = existsSync(lockPath());
@@ -362,7 +362,7 @@ describe("miku review probe v4", () => {
     const f = new FleetWorkspace(CFG);
     await f.claimArtifact(ARTIFACT, "agent-a");
     h.inject = afterPreCheck("agent-b");
-    const a = await f.releaseArtifact(ARTIFACT, "agent-a");
+    const a = await outcome(f.releaseArtifact(ARTIFACT, "agent-a"));
     h.inject = null;
     const pathOwner = lockOwnerText();
     const c = await f.claimArtifact(ARTIFACT, "agent-c");
