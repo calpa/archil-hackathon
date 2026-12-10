@@ -1,0 +1,111 @@
+# Fleet Shared Workspace — Archil Holiday Hackathon
+
+A shared POSIX workspace for a fleet of AI agents, built on Archil persistent disks and serverless exec.
+
+## What it does
+
+Agents running on different machines often lose context or hand work off through tools that cannot carry real intermediate artifacts such as SQLite databases, binary outputs, or partially built datasets. Fleet Shared Workspace uses one Archil disk as the fleet's shared `workspace/` and `memory/` layer, while serverless exec runs compute next to the data.
+
+The end-to-end demo shows one agent seeding a SQLite pipeline and a second agent picking up the same database without copying or exporting it.
+
+## How it uses Archil
+
+- **Persistent disk object storage** stores append-only handoff notes and fleet status.
+- **Conditional disk mounts** let serverless exec access the shared workspace.
+- **Serverless exec** runs compute close to the disk instead of moving large artifacts over the object API.
+- **Sandbox lifecycle validation** informed the proposed two-layer architecture: a shared mounted disk for collaboration and forkable sandbox root disks for isolated experiments.
+
+## Quick start
+
+Requirements: Node.js 22+ and an Archil account.
+
+```bash
+npm install
+cp .env.example .env
+# Edit .env with your Archil API key, region, and disk id
+npm run demo
+```
+
+Environment variables:
+
+```bash
+ARCHIL_API_KEY=replace-with-your-archil-api-key
+ARCHIL_REGION=aws-us-east-1
+ARCHIL_DISK_ID=dsk-0000000000000000
+```
+
+`.env` is intentionally gitignored. Never commit API keys or disk credentials.
+
+## Demo flow
+
+```bash
+npm run demo
+```
+
+The demo runs three acts:
+
+1. `agent-a` checks in, creates a SQLite database with 1,000 rows in `workspace/exp1/`, and writes a handoff note.
+2. `agent-b` reads the handoff, opens the same `pipeline.db`, and writes an aggregation table.
+3. The script prints fleet status and the handoff timeline.
+
+Core APIs are in `src/fleet.ts`:
+
+- `writeHandoff`
+- `listHandoffs`
+- `checkIn`
+- `fleetStatus`
+- `execInWorkspace`
+
+## Validation results
+
+Measured on 2026-12-09 against a Developer-plan disk in `aws-us-east-1`:
+
+| Measurement | Result | Interpretation |
+| --- | --- | --- |
+| exec latency, five trivial commands | 297–302 ms | Acceptable for agent tool calls |
+| Disk write/read inside exec | 238 MB/s / 2.5 GB/s | Compute should run inside the execution environment |
+| Object API write/read of 1 MB from a remote client | 0.3 / 0.03 MB/s | Use the object API as a control plane, not a bulk data plane |
+| Sandbox lifecycle | About 14 seconds | Create/write/stop/prove persistence/restart/cleanup all worked |
+
+Architectural conclusion: keep compute inside exec or sandboxes, use the object API for small coordination artifacts, and let containers produce or consume large files locally.
+
+## Quality gates
+
+```bash
+npm run typecheck   # strict TypeScript
+npm test            # schema and boundary contract tests
+npm run demo        # end-to-end regression against a real Archil disk
+```
+
+The codebase uses strict TypeScript and zod validation at both write and read boundaries. Invalid input is rejected before it reaches the disk; malformed records read back from the shared disk are skipped instead of corrupting the whole fleet view.
+
+## Repository layout
+
+```text
+src/                  FleetWorkspace API and zod contracts
+test/                 Contract tests; no live Archil calls
+scripts/demo-fleet.mjs
+                      End-to-end shared workspace demo
+scripts/validation/   Reproducible validation and historical write scripts
+```
+
+## Cost notes
+
+Measured validation cost was below $0.01. The important cost constraint is sandbox lifetime: a 2 vCPU / 4 GiB sandbox left on continuously would cost about $137/month at the published estimate, so the workflow is designed to create sandboxes only when needed and stop them after use.
+
+## Roadmap
+
+- [x] Validate disk access, object API, and serverless exec
+- [x] Validate sandbox lifecycle and persistence
+- [x] Build the FleetWorkspace MVP
+- [x] Harden schemas and workspace boundary validation
+- [ ] Run the demo from two physically separate machines
+- [ ] Record the public demo video
+- [ ] Publish the submission post with the repo and video links
+
+## Security notes
+
+- API keys belong only in `.env` or a secret manager.
+- Handoff object keys are append-only for auditability.
+- Agent ids, handoff topics, workspace subdirectories, and exec command length are validated before use.
+- Workspace subdirectory validation rejects path traversal and shell metacharacters.
