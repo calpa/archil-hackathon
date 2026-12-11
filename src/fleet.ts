@@ -21,6 +21,7 @@ import {
   fleetConfigSchema,
   handoffNoteSchema,
   parseHandoffKey,
+  sinceTimestampSchema,
   topicSchema,
   workspaceSubdirSchema,
   type AgentStatus,
@@ -105,37 +106,68 @@ export class FleetWorkspace {
 
   /**
    * List handoff notes (newest first).
-   * Corrupt or unexpected items on the disk are silently skipped rather than
-   * failing the whole batch: the availability of the handoff list matters more
-   * than the integrity of any single note.
    *
-   * @param since ISO 8601 UTC timestamp; only notes strictly newer are returned.
-   *        Compared as a string against writtenAt (valid UTC ISO sorts correctly
-   *        as strings). Stamped on the writer's clock — treat as approximate
-   *        when fleet machines are not NTP-synced. See sortAndFilterHandoffs.
+   * Cost discipline: object keys already carry the timestamp, agent, and topic
+   * (see parseHandoffKey), so notes outside the `since`/`agent`/`topic` filters
+   * are rejected from the listing alone — their content is never fetched. A
+   * filtered listing costs one request per *matching* note, not per object.
+   *
+   * Corrupt or unexpected items are skipped rather than failing the whole
+   * batch — availability of the list matters more than any single note — but
+   * every skip is reported through `onSkip`, so callers can tell "no handoffs"
+   * apart from "everything was skipped" and can spot legacy objects left behind
+   * by a layout change.
+   *
+   * @param since ISO 8601 timestamp (a timezone offset is allowed); only notes
+   *        strictly newer are returned. Validated with zod and compared
+   *        numerically. Stamped on the writer's clock — treat as approximate
+   *        when fleet machines are not NTP-synced. May also be passed as a
+   *        plain string for backward compatibility.
+   * @param options.agent / options.topic  only notes with this agent/topic are returned
+   * @param options.onSkip  called with (key, reason) for every skipped object
    */
-  async listHandoffs(since?: string): Promise<HandoffNote[]> {
+  async listHandoffs(
+    since?: string | { since?: string; agent?: string; topic?: string; onSkip?: (key: string, reason: string) => void },
+    optionsMaybe?: { agent?: string; topic?: string; onSkip?: (key: string, reason: string) => void },
+  ): Promise<HandoffNote[]> {
+    const options = typeof since === "object" && since !== null ? since : { ...(optionsMaybe ?? {}), since };
+    const sinceMs = options.since === undefined ? undefined : Date.parse(sinceTimestampSchema.parse(options.since));
+    const agentFilter = options.agent === undefined ? undefined : agentIdSchema.parse(options.agent);
+    const topicFilter = options.topic === undefined ? undefined : topicSchema.parse(options.topic);
+    const skip = (key: string, reason: string) => options.onSkip?.(key, reason);
     const disk = await this.disk();
     const out: HandoffNote[] = [];
     for await (const page of disk.listObjectsPages(HANDOFFS_PREFIX, { recursive: false })) {
       for (const obj of page.objects) {
-        if (!obj.key.endsWith(".md")) continue;
+        if (!obj.key.endsWith(".md")) {
+          skip(obj.key, "not a markdown handoff object");
+          continue;
+        }
         const parsedKey = parseHandoffKey(obj.key);
-        if (!parsedKey) continue;
+        if (!parsedKey) {
+          skip(obj.key, "key does not match the handoff layout");
+          continue;
+        }
+        // Cheap key-level filters first: no content fetch for non-matches.
+        if (agentFilter !== undefined && parsedKey.agent !== agentFilter) continue;
+        if (topicFilter !== undefined && parsedKey.topic !== topicFilter) continue;
+        if (sinceMs !== undefined && !(Date.parse(parsedKey.writtenAt) > sinceMs)) continue;
         let content: string;
         try {
           content = new TextDecoder().decode(await disk.getObject(obj.key));
         } catch {
           // A single unreadable object must not fail the whole list — same
           // availability principle as corrupt notes.
+          skip(obj.key, "object could not be read");
           continue;
         }
         const note: HandoffNote = { ...parsedKey, content };
         const checked = handoffNoteSchema.safeParse(note);
         if (checked.success) out.push(checked.data);
+        else skip(obj.key, "content failed schema validation");
       }
     }
-    return sortAndFilterHandoffs(out, since);
+    return sortAndFilterHandoffs(out, options.since);
   }
 
   /**
@@ -160,21 +192,26 @@ export class FleetWorkspace {
    * Read the heartbeats of every fleet agent. Corrupt status.json files are skipped
    * (same availability principle as listHandoffs).
    */
-  async fleetStatus(): Promise<AgentStatus[]> {
+  async fleetStatus(options: { onSkip?: (key: string, reason: string) => void } = {}): Promise<AgentStatus[]> {
     const disk = await this.disk();
     const { objects } = await disk.listObjects(AGENTS_PREFIX, { recursive: true });
     const out: AgentStatus[] = [];
     for (const obj of objects) {
-      if (!obj.key.endsWith("status.json")) continue;
+      if (!obj.key.endsWith("status.json")) {
+        options.onSkip?.(obj.key, "not an agent status object");
+        continue;
+      }
       // Transport errors propagate: silently dropping a live agent's heartbeat
       // is dangerous because claim-breaking treats a missing record as dead.
-      // Only corrupt *data* (bad JSON, schema mismatch) is skipped.
+      // Only corrupt *data* (bad JSON, schema mismatch) is skipped — and reported.
       const raw = new TextDecoder().decode(await disk.getObject(obj.key));
       try {
         const parsed = agentStatusSchema.safeParse(JSON.parse(raw));
         if (parsed.success) out.push(parsed.data);
+        else options.onSkip?.(obj.key, "status failed schema validation");
       } catch {
         // Bad JSON: skip this record only
+        options.onSkip?.(obj.key, "status is not valid JSON");
       }
     }
     return out;
@@ -208,7 +245,7 @@ export class FleetWorkspace {
    * are unreliable across independent exec containers, so ownership is
    * coordinated explicitly. The claim is an atomic publish: the owner file
    * and claim document are written inside a private candidate directory
-   * first, then renamed onto the lock path with `mv -T` inside one exec —
+   * first, then renamed onto the lock path with python3 os.rename inside one exec —
    * observers never see a half-written lock, and a `[ ! -e ]` pre-check
    * refuses to replace even an empty in-flight lock directory.
    *
@@ -232,18 +269,19 @@ export class FleetWorkspace {
     });
     // Atomic publish: owner file and claim document are written inside a private
     // candidate directory first, then the whole directory is renamed onto the lock
-    // path with `mv -T`. rename() either moves the fully populated directory into
-    // place or fails because the target exists and is non-empty — observers never
-    // see a half-written lock, and a claimant whose write fails only ever removes
-    // its own candidate, never another agent's lock. `mv -T` is GNU coreutils
-    // (verified on 9.12): without -T, mv into an existing directory would nest.
+    // path with python3 os.rename. rename(2) either moves the fully populated
+    // directory into place or fails because the target exists and is non-empty —
+    // observers never see a half-written lock, and a claimant whose write fails
+    // only ever removes its own candidate, never another agent's lock. python3 is
+    // used rather than `mv -T` because -T is a GNU coreutils extension that does
+    // not exist on macOS, while os.rename is exactly the rename(2) syscall on
+    // every POSIX platform (the demo already relies on python3 inside exec).
     // The publish is guarded twice: a `[ ! -e ]` pre-check refuses to replace even
     // an EMPTY lock directory (rename would otherwise replace one, which matters
     // for mixed-version fleets where a legacy mkdir-first claimant's half-written
-    // lock is empty), and a failed mv is reported as HELD only when the lock path
-    // actually exists afterwards — a publish that failed for environmental reasons
-    // with no lock present is an error, not contention. Linux exec environment;
-    // live-validation on the disk pending.
+    // lock is empty), and a failed rename is reported as HELD only when the lock
+    // path actually exists afterwards — a publish that failed for environmental
+    // reasons with no lock present is an error, not contention.
     // The owner file is plain text because grep must not depend on JSON
     // formatting — compact JSON writers (Python, CLI) produce different layouts
     // than JSON.stringify(x, null, 2). Values are charset-validated, so
@@ -252,7 +290,7 @@ export class FleetWorkspace {
     const candDir = `${lockDir}.claiming-${randomSuffix(8)}`;
     const result = await this.client.exec({
       disks: { disk: { disk: this.diskId, conditional: true } },
-      command: `mkdir -p '${DISK_ROOT}/memory/locks'; rm -rf '${candDir}' 2>/dev/null; if mkdir '${candDir}' 2>/dev/null && printf '%s' '${safeAgent}' > '${candDir}/owner' 2>/dev/null && printf '%s' '${claimJson}' > '${candDir}/claim.json' 2>/dev/null; then if [ ! -e '${lockDir}' ] && mv -T '${candDir}' '${lockDir}' 2>/dev/null; then echo ACQUIRED; else rm -rf '${candDir}' 2>/dev/null; if [ -e '${lockDir}' ]; then echo HELD; else echo ERROR; fi; fi; else rm -rf '${candDir}' 2>/dev/null; echo ERROR; fi`,
+      command: `mkdir -p '${DISK_ROOT}/memory/locks'; rm -rf '${candDir}' 2>/dev/null; if mkdir '${candDir}' 2>/dev/null && printf '%s' '${safeAgent}' > '${candDir}/owner' 2>/dev/null && printf '%s' '${claimJson}' > '${candDir}/claim.json' 2>/dev/null; then if [ ! -e '${lockDir}' ] && python3 -c 'import os,sys; os.rename(sys.argv[1], sys.argv[2])' '${candDir}' '${lockDir}' 2>/dev/null; then echo ACQUIRED; else rm -rf '${candDir}' 2>/dev/null; if [ -e '${lockDir}' ]; then echo HELD; else echo ERROR; fi; fi; else rm -rf '${candDir}' 2>/dev/null; echo ERROR; fi`,
     });
     if (!result.stdout.includes("ACQUIRED")) {
       if (result.stdout.includes("ERROR")) {

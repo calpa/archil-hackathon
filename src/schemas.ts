@@ -113,6 +113,13 @@ export function parseHandoffKey(key: string): Pick<HandoffNote, "agent" | "topic
   return parsed.success ? { ...parsed.data, key } : null;
 }
 
+/**
+ * ISO 8601 timestamp accepted for `since` filters. A timezone offset is allowed
+ * (`2026-12-11T06:31:00+08:00`); comparison is numeric, so offset forms and UTC
+ * forms order correctly against each other.
+ */
+export const sinceTimestampSchema = z.iso.datetime({ offset: true });
+
 /** FleetWorkspace constructor configuration. diskId must use Archil's dsk- plus 16 hex characters format. */
 export const fleetConfigSchema = z.object({
   apiKey: z.string().min(1),

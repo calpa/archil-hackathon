@@ -29,7 +29,7 @@ The end-to-end demo shows one agent seeding a SQLite pipeline and a second agent
 
 ## Quick start
 
-Requirements: Node.js 22+ and an Archil account.
+Requirements: Node.js 22.18+ (or any newer LTS) and an Archil account. The demo imports TypeScript directly, which needs type-stripping support.
 
 ```bash
 npm install
@@ -72,12 +72,21 @@ The demo runs three acts:
 2. `agent-b` reads the handoff, opens the same `pipeline.db`, and writes an aggregation table.
 3. The script prints fleet status and the handoff timeline.
 
+To run the two acts on physically separate machines, pass `--role` — each side records `os.hostname()` in its heartbeat, so the fleet status shows which machine wrote what:
+
+```bash
+node --env-file=.env scripts/demo-fleet.mjs --role a   # on machine 1: seed and hand off
+node --env-file=.env scripts/demo-fleet.mjs --role b   # on machine 2: pick up and aggregate
+```
+
 Core APIs are in `src/fleet.ts`:
 
 - `writeHandoff` / `listHandoffs` — append-only handoff notes
 - `checkIn` / `fleetStatus` — agent heartbeats
 - `execInWorkspace` — serverless compute inside the shared workspace
 - `claimArtifact` / `releaseArtifact` / `artifactOwner` — single-writer artifact ownership
+
+Supporting pieces: `isClaimBreakable` (with `classifyAgent`/`fleetHealth` in `src/concurrency.ts`) decides when a dead owner's claim may be force-broken, and `withSandbox` in `src/sandbox.ts` runs work inside a TTL-capped sandbox that is always stopped afterwards.
 
 ## Fleet CLI
 
@@ -152,14 +161,23 @@ Architectural conclusion: keep compute inside exec or sandboxes, use the object 
 
 SQLite-class artifacts must never have two concurrent writers: file locks are unreliable across independent exec containers. The workspace therefore coordinates ownership explicitly:
 
-1. A writer calls `claimArtifact(path, agent)` before writing. The claim is an atomic publish: owner and claim document are written inside a private candidate directory first, then the whole directory is renamed onto the lock path with `mv -T` inside a single exec. The rename either moves the fully populated lock into place or fails because the path exists — observers never see a half-written lock, a failed write only ever removes the claimant's own candidate, and a `[ ! -e ]` pre-check refuses to replace even an empty in-flight lock directory. The publish reports contention (HELD) only when a lock actually exists afterwards; anything else throws so the caller can retry.
+1. A writer calls `claimArtifact(path, agent)` before writing. The claim is an atomic publish inside a single exec:
+   ```text
+   mkdir  locks/<path>.claiming-XXXXXXXX        # private candidate directory
+   write  candidate/owner, candidate/claim.json # fully populated before anyone can see it
+   if lock path does not exist:
+       os.rename(candidate, lock)               # one atomic rename(2) syscall
+   else / on failure:
+       remove only the candidate                # never another agent's lock
+   ```
+   The rename either moves the fully populated lock into place or fails because the path exists — observers never see a half-written lock, a failed write only ever removes the claimant's own candidate, and the `[ ! -e ]` pre-check refuses to replace even an empty in-flight lock directory. The publish uses python3 `os.rename` rather than `mv -T` because `-T` is a GNU coreutils extension that does not exist on macOS, while `os.rename` is the rename(2) syscall on every POSIX platform. Contention (HELD) is reported only when a lock actually exists afterwards; anything else throws so the caller can retry.
 2. The claim is recorded as a small JSON document inside the lock directory, plus a plain-text owner file so ownership checks never depend on JSON formatting.
 3. Writers hand off or call `releaseArtifact` when done. Only the recorded owner may release: release is a compare-and-delete that renames the lock aside inside one exec, re-verifies ownership after the rename, and restores it when verification fails.
 4. Dead owners: heartbeat freshness is classified by `classifyAgent`/`fleetHealth` (pure functions in `src/concurrency.ts`), and `isClaimBreakable` decides when a claim may be force-broken — never for live or stale owners, never for brand-new claims. One honest hazard, tracked in the issues: an owner with **no heartbeat record at all** (including a corrupt heartbeat file skipped at read time) is treated as dead, so once the minimum claim age passes its lock can be broken — this is the entry point for force races and the reason fencing tokens are on the roadmap.
 
 Clock discipline: heartbeats and handoffs are stamped with the writer's clock and judged with the reader's. Fleet machines are expected to be NTP-synced; `classifyAgent` accepts a `skewToleranceMs` that absorbs residual skew so a live agent on a slightly fast clock never reads as dead.
 
-The end-to-end demo exercises this protocol: agent-b's concurrent claim while agent-a owns the artifact is rejected, and ownership transfers cleanly through the handoff. The protocol itself was hardened over five rounds of adversarial review with interleaving-injection probes (a fake disk backed by a real shell, so mkdir/mv/grep semantics match production); the probe suite in `scripts/validation/` is the regression document. Known residual limits are tracked in the issues: fencing tokens for force-broken owners, and a microsecond-scale rename race that only affects mixed-version fleets.
+The end-to-end demo exercises this protocol: agent-b's concurrent claim while agent-a owns the artifact is rejected, and ownership transfers cleanly through the handoff. The protocol itself was hardened over five rounds of adversarial review with interleaving-injection probes (a fake disk backed by a real shell, so mkdir/mv/grep semantics match production); the probe suite in `scripts/validation/` is the regression document (run it with `npm run test:probes`). Known residual limits are tracked in the issues: fencing tokens for force-broken owners, and a microsecond-scale rename race that only affects mixed-version fleets.
 
 ## Sandbox cost discipline
 
@@ -169,9 +187,17 @@ The platform natively supports `maxTtlSeconds`, `idleTtlSeconds`, and `onTimeout
 
 ```bash
 npm run typecheck   # strict TypeScript
-npm test            # schema, boundary, and concurrency contract tests
+npm test            # schema, boundary, and concurrency contract tests (hermetic: no live Archil calls)
 npm run fleet -- --help   # the command surface, with no connection opened
 ```
+
+`npm test` runs only the contract suite in `test/` — it is green on a stock macOS or Linux machine with no extra tooling. The adversarial probes in `scripts/validation/` are the regression document for the concurrency protocol: they drive a real local shell against a fake disk (no Archil calls, writes only inside a temp directory) and are run on demand:
+
+```bash
+npm run test:probes   # vitest run scripts/validation; log-style probes, read the P-lines by hand
+```
+
+The probes need `python3` and `bash` on PATH — both are present on macOS and Linux by default. Unlike earlier revisions they no longer require GNU coreutils, because the atomic publish is a python3 `os.rename`.
 
 The codebase uses strict TypeScript and zod validation at both write and read boundaries. Invalid input is rejected before it reaches the disk; malformed records read back from the shared disk are skipped instead of corrupting the whole fleet view.
 

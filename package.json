@@ -15,6 +15,10 @@
     "typecheck": "tsc && for f in scripts/*.mjs scripts/validation/*.mjs; do node --check \"$f\" || exit 1; done",
     "test": "vitest run",
     "fleet": "node scripts/fleet.mjs",
-    "demo": "node --env-file=.env scripts/demo-fleet.mjs"
+    "demo": "node --env-file=.env scripts/demo-fleet.mjs",
+    "test:probes": "vitest run --config vitest.probes.config.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
   }
 }

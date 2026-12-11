@@ -1,12 +1,15 @@
 /**
  * Pure logic for artifact ownership and fleet health.
  *
- * Concurrency model: the shared disk is POSIX, so `mkdir` inside exec is the
- * atomic primitive for claims. Everything in this module is the pure,
- * testable half of that protocol — path encoding, staleness classification,
- * and time arithmetic. No function here touches the network.
+ * Concurrency model: the shared disk is POSIX, so a directory rename inside
+ * exec is the atomic publish primitive for claims — owner and claim document
+ * are written inside a private candidate directory first, then the directory
+ * is renamed onto the lock path, so observers never see a half-written lock.
+ * Everything in this module is the pure, testable half of that protocol —
+ * path encoding, staleness classification, and time arithmetic. No function
+ * here touches the network.
  */
-import type { AgentStatus, ArtifactClaim, HandoffNote } from "./schemas.ts";
+import { sinceTimestampSchema, type AgentStatus, type ArtifactClaim, type HandoffNote } from "./schemas.ts";
 
 /**
  * Encode a workspace-relative artifact path as a single flat filename for the
@@ -83,15 +86,18 @@ export function fleetHealth(
 
 /**
  * Filter and sort handoff notes: newest first, optionally only those strictly
- * newer than `since`. `since` is an ISO 8601 timestamp compared as a string
- * against each note's `writtenAt` — valid ISO timestamps in UTC sort correctly
- * as strings, which is also why writtenAt values must stay in UTC ISO form.
+ * newer than `since`. `since` is validated with sinceTimestampSchema (a
+ * timezone offset is allowed) and compared numerically by Date.parse, so
+ * offset forms like `2026-12-11T06:31:00+08:00` mean the same instant as
+ * their UTC rendering — a bare string comparison would silently drop or
+ * misorder notes. Invalid input throws instead of returning a wrong list.
  * The comparison clock is the writer's; treat `since` as approximate when
  * fleet machines are not NTP-synced.
  */
 export function sortAndFilterHandoffs(notes: HandoffNote[], since?: string): HandoffNote[] {
+  const sinceMs = since === undefined ? undefined : Date.parse(sinceTimestampSchema.parse(since));
   return notes
-    .filter((note) => !since || note.writtenAt > since)
+    .filter((note) => sinceMs === undefined || Date.parse(note.writtenAt) > sinceMs)
     .sort((x, y) => y.writtenAt.localeCompare(x.writtenAt));
 }
 
