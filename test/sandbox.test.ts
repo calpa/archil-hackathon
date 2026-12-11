@@ -4,7 +4,7 @@
  * the platform.
  */
 import { describe, expect, it } from "vitest";
-import { MAX_SANDBOX_TTL_SECONDS, sandboxSpecSchema, withSandbox, type SandboxLike } from "../src/sandbox.ts";
+import { DEFAULT_SANDBOX_TTL_SECONDS, MAX_SANDBOX_TTL_SECONDS, sandboxSpecSchema, withSandbox, type SandboxLike } from "../src/sandbox.ts";
 
 interface FakeCall {
   request: Record<string, unknown>;
@@ -32,8 +32,9 @@ function fakeFactory() {
 const base = { name: "exp-worker", ttlSeconds: 600 };
 
 describe("sandboxSpecSchema", () => {
-  it("requires a TTL — a missing lifetime is a bug in this project", () => {
-    expect(sandboxSpecSchema.safeParse({ name: "exp-worker" }).success).toBe(false);
+  it("defaults a missing TTL to the fleet-agreed fifteen minutes", () => {
+    const parsed = sandboxSpecSchema.safeParse({ name: "exp-worker" });
+    expect(parsed.success && parsed.data.ttlSeconds).toBe(900);
   });
   it("rejects lifetimes above the project cap", () => {
     expect(sandboxSpecSchema.safeParse({ ...base, ttlSeconds: MAX_SANDBOX_TTL_SECONDS + 1 }).success).toBe(false);

@@ -20,8 +20,17 @@ export const MAX_SANDBOX_TTL_SECONDS = 3600;
 export const MIN_SANDBOX_TTL_SECONDS = 60;
 
 /**
- * Specification for a TTL-enforced sandbox. `ttlSeconds` is required — unlike
- * the platform API, this project treats a missing lifetime as a bug.
+ * Default sandbox lifetime: 15 minutes (fleet-agreed 2026-12-11, documented in
+ * README). Fifteen minutes covers a realistic work session while bounding the
+ * blast radius of a forgotten sandbox at about $0.11.
+ */
+export const DEFAULT_SANDBOX_TTL_SECONDS = 900;
+
+/**
+ * Specification for a TTL-enforced sandbox. `ttlSeconds` defaults to
+ * DEFAULT_SANDBOX_TTL_SECONDS (15 minutes, fleet-agreed): a caller who does
+ * not think about lifetime still gets a hard one. Passing an explicit value
+ * is the way to run shorter or longer, never longer than one hour.
  */
 export const sandboxSpecSchema = z.object({
   name: z
@@ -35,7 +44,8 @@ export const sandboxSpecSchema = z.object({
     .number()
     .int()
     .min(MIN_SANDBOX_TTL_SECONDS)
-    .max(MAX_SANDBOX_TTL_SECONDS),
+    .max(MAX_SANDBOX_TTL_SECONDS)
+    .default(DEFAULT_SANDBOX_TTL_SECONDS),
   onTimeout: z.enum(["pause", "delete"]).default("pause"),
   /** Seconds without a direct process connection before the platform pauses the sandbox. Zero disables. */
   idleTtlSeconds: z.number().int().min(0).optional(),
@@ -60,7 +70,7 @@ export interface SandboxFactoryLike {
  * neither a crashed client nor a forgotten call can leak cost.
  *
  * @returns whatever `work` returns
- * @throws ZodError when the spec has no valid TTL, before anything is created
+ * @throws ZodError when the spec's TTL is out of range, before anything is created
  */
 export async function withSandbox<T>(
   factory: SandboxFactoryLike,

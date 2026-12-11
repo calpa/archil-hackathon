@@ -1,4 +1,4 @@
-// miku 審查探針 v8（2026-12-11，對 6b30831 驗過；claim 是候選目錄加 mv -T，mac 上跑要把 GNU coreutils 的 gnubin 放進 PATH）
+// miku 審查探針 v8（2026-12-11，對 6b30831 驗過；claim 是候選目錄加 python3 os.rename，不依賴 GNU coreutils，mac 可直接跑）
 // 假 disk 模組：本機暫存根目錄當磁碟，物件 API 讀寫檔案；exec 把命令裡的 /mnt/archil/disk 換成根目錄後
 // 交給真的 bash，所以 mkdir、mv、grep、rm -rf 的行為跟磁碟上一樣。不打 Archil API。
 // 用法：放到 test/ 之下，執行 npx vitest run test/miku-probe.test.ts --silent=false
@@ -105,7 +105,7 @@ vi.mock("disk", async () => {
         const patched = h.inject2 ? once.replace(h.inject2.find, h.inject2.replace) : once;
         const r = spawnSync("bash", ["-c", patched.replaceAll(h.diskRoot, h.root)], {
           encoding: "utf8",
-          env: { ...process.env, PATH: `/opt/homebrew/opt/coreutils/libexec/gnubin:${process.env.PATH}` },
+          env: { ...process.env },
         });
         return { stdout: r.stdout ?? "", stderr: r.stderr ?? "", exitCode: r.status ?? 1 };
       };
@@ -218,7 +218,7 @@ describe("miku review probe v8", () => {
       await f.writeHandoff("agent-a", `t${i}`, `body${i}`);
     }
     h.getCalls = 0;
-    const out = await f.listHandoffs("2999-01-01");
+    const out = await f.listHandoffs("2999-01-01T00:00:00.000Z");
     console.log(`P3 notes_returned=${out.length} getObject_calls=${h.getCalls}`);
   });
 
@@ -536,7 +536,7 @@ describe("miku review probe v8", () => {
 
   it("P29e mixed versions, residual window: a legacy mkdir lands between the pre-check and the mv", async () => {
     const f = new FleetWorkspace(CFG);
-    h.inject = { find: "] && mv -T '", replace: `] && mkdir '${lockDir()}' 2>/dev/null && mv -T '` };
+    h.inject = { find: "] && python3 -c", replace: `] && mkdir '${lockDir()}' 2>/dev/null && python3 -c` };
     // 發布之後，舊版 client 接著把自己的 owner 與 claim.json 寫進同一個目錄
     h.inject2 = { find: "then echo ACQUIRED; else rm -rf '", replace: `then printf '%s' 'legacy' > '${lockDir()}/owner' && printf '%s' '${claimJson("legacy")}' > '${lockDir()}/claim.json' && echo legacy_acquired > '${h.diskRoot}/memory/p-marker.txt'; echo ACQUIRED; else rm -rf '` };
     const a = await f.claimArtifact(ARTIFACT, "agent-a");

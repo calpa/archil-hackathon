@@ -140,4 +140,18 @@ describe("sortAndFilterHandoffs", () => {
     sortAndFilterHandoffs(input);
     expect(input[0]).toBe(a);
   });
+  it("treats a timezone-offset since as the same instant as its UTC rendering", () => {
+    // 2026-12-10T18:00:00+08:00 is 2026-12-10T10:00:00Z — only b is strictly newer
+    const result = sortAndFilterHandoffs([a, b, c], "2026-12-10T18:00:00+08:00");
+    expect(result.map((n) => n.agent)).toEqual(["agent-b"]);
+  });
+  it("does not drop a same-second later note the way a string compare with a missing milliseconds part would", () => {
+    // "2026-12-10T10:00:00Z" (no .000) is the same instant as c; strictly-newer keeps only b
+    const result = sortAndFilterHandoffs([a, b, c], "2026-12-10T10:00:00Z");
+    expect(result.map((n) => n.agent)).toEqual(["agent-b"]);
+  });
+  it("throws on a malformed since instead of silently returning a wrong list", () => {
+    expect(() => sortAndFilterHandoffs([a, b, c], "2026-12-11 06:31")).toThrow();
+    expect(() => sortAndFilterHandoffs([a, b, c], "not a date")).toThrow();
+  });
 });
