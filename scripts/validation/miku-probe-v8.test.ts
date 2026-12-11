@@ -317,6 +317,48 @@ describe("miku review probe v8", () => {
     console.log(`P9 forced_by_other_agent=${r} then_reclaim_acquired=${re.acquired}`);
   });
 
+  it("P31 force with expected: the claim changes hands after the check and before the removal", async () => {
+    // 判斷（讀 owner、看 fleet status）跟刪除是兩趟來回：這裡在刪除那個 exec 一開始換掉鎖，看 force 會不會刪到新的活鎖
+    const later = "2026-12-11T17:00:00.000Z";
+    const reclaimFirst = (agent: string, at: string) => ({
+      find: "if grep -Fxq '",
+      replace:
+        `rm -rf '${lockDir()}'; mkdir '${lockDir()}' && printf '%s' '${agent}' > '${lockDir()}/owner' && ` +
+        `printf '%s' '${JSON.stringify({ path: ARTIFACT, agent, acquiredAt: at })}' > '${lockDir()}/claim.json'; if grep -Fxq '`,
+    });
+    const f = new FleetWorkspace(CFG);
+    const first = await f.claimArtifact(ARTIFACT, "agent-a");
+    if (!first.acquired) throw new Error("P31 setup: the first claim was not acquired");
+    const judgedNow = async () => {
+      const owner = await f.artifactOwner(ARTIFACT);
+      if (owner === null) throw new Error("P31 setup: no claim on record");
+      return { agent: owner.agent, acquiredAt: owner.acquiredAt };
+    };
+    const force = (expected: { agent: string; acquiredAt: string }) => f.releaseArtifact(ARTIFACT, "agent-c", { force: true, expected });
+
+    // a. 對照：中間沒事發生
+    const a = await outcome(force(await judgedNow()));
+    const aLeft = existsSync(lockPath());
+
+    // b. 同一個人重新 claim（時間換了）
+    const again = await f.claimArtifact(ARTIFACT, "agent-a");
+    h.inject = reclaimFirst("agent-a", later);
+    const b = await outcome(force(await judgedNow()));
+    h.inject = null;
+    const bLeft = existsSync(lockPath());
+    const bOwner = await f.artifactOwner(ARTIFACT);
+
+    // c. 別人拿到新的 claim
+    h.inject = reclaimFirst("agent-b", later);
+    const c = await outcome(force(await judgedNow()));
+    h.inject = null;
+    const cLeft = existsSync(lockPath());
+    const cOwner = await f.artifactOwner(ARTIFACT);
+    console.log(
+      `P31 a_unchanged=${a} a_lock_left=${aLeft} | b_same_owner_later=${b} b_lock_left=${bLeft} b_owner_after=${bOwner?.agent}@${bOwner?.acquiredAt.slice(11, 19)} | c_other_agent=${c} c_lock_left=${cLeft} c_owner_after=${cOwner?.agent} first_claim_acquired=${first.acquired} second_claim_acquired=${again.acquired}`,
+    );
+  });
+
   it("P10 claim without checkIn is breakable", async () => {
     const f = new FleetWorkspace(CFG);
     const c = await f.claimArtifact(ARTIFACT, "agent-a");
