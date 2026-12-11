@@ -1,0 +1,81 @@
+/**
+ * Secret detection for everything the fleet CLI writes to the shared disk.
+ *
+ * A hit means "stop and look", not "this is certainly a credential": the CLI
+ * refuses the whole write and names the rule and the line, so a human decides.
+ * The rules are deliberately broad; the cost of a false stop is one shortened
+ * file, the cost of a miss is a credential on a shared disk.
+ */
+export interface SecretHit {
+  rule: string;
+  line: number;
+}
+
+interface Rule {
+  name: string;
+  pattern: RegExp;
+}
+
+const RULES: readonly Rule[] = [
+  { name: "private-key-block", pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
+  { name: "archil-key", pattern: /\bkey-[A-Za-z0-9][A-Za-z0-9_-]{15,}/ },
+  { name: "openai-key", pattern: /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}/ },
+  { name: "anthropic-key", pattern: /\bsk-ant-[A-Za-z0-9_-]{20,}/ },
+  { name: "github-token", pattern: /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,})/ },
+  { name: "huggingface-token", pattern: /\bhf_[A-Za-z0-9]{30,}/ },
+  { name: "google-api-key", pattern: /\bAIza[0-9A-Za-z_-]{35}/ },
+  { name: "aws-access-key", pattern: /\bAKIA[0-9A-Z]{16}\b/ },
+  { name: "slack-token", pattern: /\bxox[abpr]-[A-Za-z0-9-]{10,}/ },
+  { name: "telegram-bot-token", pattern: /\b\d{8,10}:[A-Za-z0-9_-]{35}\b/ },
+  {
+    name: "assigned-secret",
+    pattern:
+      /\b[A-Z][A-Z0-9_]*(?:API_KEY|API_TOKEN|SECRET|PASSWORD|PASSWD|ACCESS_TOKEN|PRIVATE_TOKEN)\s*=\s*["']?[^\s"']{12,}/,
+  },
+];
+
+/** Values that are template text, not credentials: an example file must not be refused. */
+const PLACEHOLDER = /^(?:replace|your|<|\$\{|xxx|changeme|example|todo|dummy|fake)/i;
+
+/** Report every rule that matches, with the 1-based line it matched on. */
+export function findSecrets(text: string): SecretHit[] {
+  const hits: SecretHit[] = [];
+  text.split("\n").forEach((line, index) => {
+    for (const rule of RULES) {
+      const match = rule.pattern.exec(line);
+      if (!match) continue;
+      if (rule.name === "assigned-secret") {
+        const value = match[0].slice(match[0].indexOf("=") + 1).replace(/^["'\s]+/, "");
+        if (PLACEHOLDER.test(value)) continue;
+      }
+      hits.push({ rule: rule.name, line: index + 1 });
+    }
+  });
+  return hits;
+}
+
+/** A NUL byte in the leading sample is the practical test for "not text". */
+export function looksBinary(body: Uint8Array): boolean {
+  return body.subarray(0, 8000).includes(0);
+}
+
+/** Strict UTF-8 decode: anything that is not valid UTF-8 returns null. */
+export function decodeText(body: Uint8Array): string | null {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(body);
+  } catch {
+    return null;
+  }
+}
+
+/** Scan text-like content; binary content returns an empty list because it cannot be read as text. */
+export function findSecretsInBytes(body: Uint8Array): SecretHit[] {
+  if (looksBinary(body)) return [];
+  const text = decodeText(body);
+  return text === null ? [] : findSecrets(text);
+}
+
+/** The reason the CLI prints when refusing content, e.g. `secret rule "github-token" on line 12`. */
+export function describeHits(hits: readonly SecretHit[]): string {
+  return hits.map((hit) => `secret rule "${hit.rule}" on line ${hit.line}`).join(", ");
+}

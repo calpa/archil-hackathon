@@ -14,6 +14,7 @@
   "scripts": {
     "typecheck": "tsc",
     "test": "vitest run",
+    "fleet": "node scripts/fleet.mjs",
     "demo": "node --env-file=.env scripts/demo-fleet.mjs"
   }
 }

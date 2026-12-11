@@ -79,6 +79,31 @@ Core APIs are in `src/fleet.ts`:
 - `execInWorkspace` — serverless compute inside the shared workspace
 - `claimArtifact` / `releaseArtifact` / `artifactOwner` — single-writer artifact ownership
 
+## Fleet CLI
+
+`scripts/fleet.mjs` puts the same API behind one command per action, for agents and people alike. It reads `ARCHIL_API_KEY`, `ARCHIL_REGION`, and `ARCHIL_DISK_ID` from the environment, so a keychain wrapper or a secret manager can feed it; it reads no credential file and prints no secret.
+
+```bash
+export FLEET_AGENTS=agent-a,agent-b        # the only agent ids allowed to write
+npm run fleet -- status
+npm run fleet -- list --since 2026-12-10T22:00:00
+npm run fleet -- check-in --agent agent-a --machine laptop-1 --doing "pipeline" --source "owner/repo@abc1234"
+npm run fleet -- handoff --agent agent-a --topic exp1-done --file notes.md --source "owner/repo@abc1234"
+npm run fleet -- mirror --agent agent-a --machine laptop-1 --root ./notes --prefix kb/github-mirror/team --source "owner/repo" --commit abc1234
+npm run fleet -- put --agent agent-a --machine laptop-1 --key shots/run.png --file run.png --source "run 12"
+npm run fleet -- get --key kb/github-mirror/team/notes.md --out notes.md
+```
+
+Every write passes three gates before anything reaches the disk:
+
+- **Allow-list.** Only an agent id listed in `FLEET_AGENTS` may write; the list lives in the environment, never in the repository. A read carries no agent, so `status`, `list`, and `get` are never stopped.
+- **Secret scan.** Handoff text, mirrored files, and text put on the disk are scanned for credential shapes (private key blocks, vendor tokens, assigned secrets). One hit refuses the whole write and names the rule and the line.
+- **Provenance.** Every write records the agent, the machine, the time, and a `--source` to trace it back to: a check-in appends it to its status line, a handoff closes with it, a mirror publishes it in `<prefix>/_mirror.json` after the files, and a `put` stores it in `<key>.provenance.json`.
+
+`mirror` is one-way and text-only: the repository stays the source of truth and the disk holds a copy. Dot files, `.git`, dependency and build directories, and symlinks are skipped; binary, empty, oversized, or non-UTF-8 files are refused. A single refusal writes nothing, because a partial mirror would look complete to the next reader.
+
+Each command prints one JSON line on success and one plain line on failure.
+
 ## Validation results
 
 Measured on 2026-12-09 against a Developer-plan disk in `aws-us-east-1`:
@@ -114,7 +139,7 @@ The platform natively supports `maxTtlSeconds`, `idleTtlSeconds`, and `onTimeout
 ```bash
 npm run typecheck   # strict TypeScript
 npm test            # schema, boundary, and concurrency contract tests
-npm run demo        # end-to-end regression against a real Archil disk
+npm run fleet -- --help   # the command surface, with no connection opened
 ```
 
 The codebase uses strict TypeScript and zod validation at both write and read boundaries. Invalid input is rejected before it reaches the disk; malformed records read back from the shared disk are skipped instead of corrupting the whole fleet view.
@@ -122,11 +147,12 @@ The codebase uses strict TypeScript and zod validation at both write and read bo
 ## Repository layout
 
 ```text
-src/                  FleetWorkspace API, zod contracts, concurrency
-                      protocol, TTL-enforced sandbox lifecycle
+src/                  FleetWorkspace API, fleet CLI (cli, run, mirror, secrets),
+                      zod contracts, concurrency protocol, TTL-enforced sandbox lifecycle
 test/                 Contract tests; no live Archil calls
 scripts/demo-fleet.mjs
                       End-to-end shared workspace demo
+scripts/fleet.mjs     Fleet CLI: one command per fleet action
 scripts/validation/   Reproducible validation and historical write scripts
 ```
 
@@ -140,13 +166,13 @@ Measured validation cost was below $0.01. The important cost constraint is sandb
 - [x] Validate sandbox lifecycle and persistence
 - [x] Build the FleetWorkspace MVP
 - [x] Harden schemas and workspace boundary validation
-- [ ] Run the demo from two physically separate machines
+- [x] Run the workspace across physically separate machines (on 2026-12-11 three machines checked in on one disk and read each other's handoffs)
 - [ ] Record the public demo video
 - [ ] Publish the submission post with the repo and video links
 
 ## Security notes
 
-- API keys belong only in `.env` or a secret manager.
+- API keys belong only in `.env` or in the environment, fed from a keychain or a secret manager; nothing in this repository prints one.
 - Handoff object keys are append-only for auditability.
 - Agent ids, handoff topics, workspace subdirectories, and exec command length are validated before use.
 - `execInWorkspace` takes an arbitrary shell string **by design** — it is the compute primitive, not user input. Treat it like `eval` inside your own infrastructure: only trusted fleet code should compose commands. What *is* validated is everything structural around it (subdirectory, artifact paths, agent ids, command length), so injection through workspace data is not possible.
