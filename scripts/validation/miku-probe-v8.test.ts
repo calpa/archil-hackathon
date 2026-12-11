@@ -268,14 +268,14 @@ describe("miku review probe v8", () => {
     );
   });
 
-  it("P29 a source holding a quote and a command stays data: claim.json comes from base64, nothing else runs", async () => {
+  it("P30 a source holding a quote and a command stays data: claim.json comes from base64, nothing else runs", async () => {
     const f = new FleetWorkspace(CFG);
     const source = `kb/x.md'; echo INJECTED > '${h.diskRoot}/memory/p-injected.txt; echo '`;
     const r = await f.claimArtifact(ARTIFACT, "agent-a", { machine: "laptop-1", source });
     const injected = existsSync(join(h.root, "memory/p-injected.txt"));
     const onDisk = existsSync(join(lockPath(), "claim.json")) ? readFileSync(join(lockPath(), "claim.json"), "utf8") : null;
     console.log(
-      `P29 acquired=${String(r.acquired)} injected_file_exists=${injected} claim_json_byte_equal=${onDisk === JSON.stringify(r.acquired ? r.claim : null)} exec_calls=${h.execCalls}`,
+      `P30 acquired=${String(r.acquired)} injected_file_exists=${injected} claim_json_byte_equal=${onDisk === JSON.stringify(r.acquired ? r.claim : null)} exec_calls=${h.execCalls}`,
     );
   });
 
