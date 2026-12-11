@@ -9,7 +9,7 @@
  */
 import { createHash } from "node:crypto";
 import { executeAgentsCommand, requireListed, type AgentsCommand } from "./agents-commands.ts";
-import { classifyAgent, DEFAULT_MIN_CLAIM_AGE_MS } from "./concurrency.ts";
+import { classifyAgent, DEFAULT_MIN_CLAIM_AGE_MS, isClaimBreakable } from "./concurrency.ts";
 import { CliError, type Command, isReservedKey } from "./cli.ts";
 import { machineSchema, sourceSchema } from "./labels.ts";
 import { DEFAULT_MIRROR_LIMITS, planMirror, type MirrorLimits } from "./mirror.ts";
@@ -96,6 +96,8 @@ async function refusalToBreak(owner: ArtifactClaim, key: string, deps: RunDeps, 
   const status = statuses.find((entry) => entry.agent === owner.agent);
   const health = status === undefined ? null : classifyAgent(status, now).health;
   const ageSeconds = Math.max(0, Math.floor((now.getTime() - Date.parse(owner.acquiredAt)) / 1000));
+  // The rule itself lives in one place; this function only names the condition that failed.
+  if (isClaimBreakable(owner, health, now)) return null;
   const held = `"${key}" is claimed by ${owner.agent} since ${owner.acquiredAt}`;
   if (health === "live") {
     return `refused: ${held}, and ${owner.agent} is still checking in; a forced release only clears a claim whose holder is gone`;
