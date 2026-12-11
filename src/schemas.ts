@@ -4,6 +4,7 @@
  * is validated here so malformed data cannot silently poison downstream agents.
  */
 import { z } from "zod";
+import { machineSchema, sourceSchema } from "./labels.ts";
 
 /** Agent identity: starts with a lowercase letter and contains only lowercase letters, digits, and hyphens. */
 export const agentIdSchema = z
@@ -82,6 +83,12 @@ export const artifactClaimSchema = z.object({
   path: artifactPathSchema,
   agent: agentIdSchema,
   acquiredAt: z.iso.datetime(),
+  /**
+   * Where the claim came from. Optional on purpose: a claim written before
+   * these were recorded is still a valid claim, not a broken one.
+   */
+  machine: machineSchema.optional(),
+  source: sourceSchema.optional(),
 });
 export type ArtifactClaim = z.infer<typeof artifactClaimSchema>;
 

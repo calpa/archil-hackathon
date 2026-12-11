@@ -9,9 +9,11 @@
  */
 import { createHash } from "node:crypto";
 import { executeAgentsCommand, requireListed, type AgentsCommand } from "./agents-commands.ts";
+import { classifyAgent, DEFAULT_MIN_CLAIM_AGE_MS, isClaimBreakable } from "./concurrency.ts";
 import { CliError, type Command, isReservedKey } from "./cli.ts";
 import { machineSchema, sourceSchema } from "./labels.ts";
 import { DEFAULT_MIRROR_LIMITS, planMirror, type MirrorLimits } from "./mirror.ts";
+import type { ArtifactClaim } from "./schemas.ts";
 import type { FleetLike, ObjectsLike } from "./objects.ts";
 import {
   decodeText,
@@ -73,8 +75,58 @@ function provenanceOf(content: string): { source: string | null; machine: string
   return { source: before === "---" ? sourceOf(last) : null, machine: null };
 }
 
+/**
+ * The spellings of one artifact that a claim may be recorded under. A claim
+ * names a path relative to the workspace (`graph/fleet.rl`); an object written
+ * through `put` carries the `workspace/` prefix. Both are read, so either
+ * spelling of a claim is found.
+ */
+function claimPathsFor(key: string): string[] {
+  return key.startsWith("workspace/") ? [key, key.slice("workspace/".length)] : [key];
+}
+
+/**
+ * Why a forced release stops, or null when it may go on. It follows the rule
+ * the workspace states for breaking a claim: the holder must be gone (dead,
+ * or no heartbeat on record) and the claim at least ten minutes old. A stale
+ * holder keeps its claim, because a slow agent is still the rightful owner.
+ */
+async function refusalToBreak(owner: ArtifactClaim, key: string, deps: RunDeps, now: Date): Promise<string | null> {
+  const statuses = await deps.fleet.fleetStatus();
+  const status = statuses.find((entry) => entry.agent === owner.agent);
+  const health = status === undefined ? null : classifyAgent(status, now).health;
+  const ageSeconds = Math.max(0, Math.floor((now.getTime() - Date.parse(owner.acquiredAt)) / 1000));
+  // The rule itself lives in one place; this function only names the condition that failed.
+  if (isClaimBreakable(owner, health, now)) return null;
+  const held = `"${key}" is claimed by ${owner.agent} since ${owner.acquiredAt}`;
+  if (health === "live") {
+    return `refused: ${held}, and ${owner.agent} is still checking in; a forced release only clears a claim whose holder is gone`;
+  }
+  if (health === "stale") {
+    const silent = status === undefined ? 0 : Math.round(classifyAgent(status, now).silentMs / 1000);
+    return `refused: ${held}, and ${owner.agent} has been silent for ${silent} seconds, which is not long enough to count as gone`;
+  }
+  if (ageSeconds * 1000 < DEFAULT_MIN_CLAIM_AGE_MS) {
+    return `refused: ${held}, ${ageSeconds} seconds ago; a forced release waits ${DEFAULT_MIN_CLAIM_AGE_MS / 1000} seconds, so a holder that has not written its first check-in is never cut off`;
+  }
+  return null;
+}
+
+/** `put` does not write over an artifact another agent holds a claim on. */
+async function refuseClaimedByAnother(key: string, agent: string, fleet: FleetLike): Promise<void> {
+  for (const path of claimPathsFor(key)) {
+    const owner = await fleet.artifactOwner(path);
+    if (owner !== null && owner.agent !== agent) {
+      throw new CliError(
+        `refused, nothing written: "${key}" is claimed by ${owner.agent} since ${owner.acquiredAt}; write it after a release, or claim it yourself once it is free ("fleet claim --agent ${agent} --machine <name> --key ${path} --source <where>")`,
+      );
+    }
+  }
+}
+
 async function executeWorkspaceCommand(command: WorkspaceCommand, deps: RunDeps, at: string): Promise<RunResult> {
   const json = (value: Record<string, unknown>): RunResult => ({ output: "json", value });
+  const now = new Date(at);
   switch (command.type) {
     case "check-in": {
       const doing = `${command.doing} (source: ${command.source})`;
@@ -185,6 +237,8 @@ async function executeWorkspaceCommand(command: WorkspaceCommand, deps: RunDeps,
       const sha256 = createHash("sha256").update(body).digest("hex");
       const provenanceText = `${JSON.stringify({ agent: command.agent, machine: command.machine, at, source: command.source, bytes: body.byteLength, sha256 }, null, 2)}\n`;
       refuseSecrets(provenanceText, "the provenance record");
+      // Local checks come first; the claim on the disk is read last, right before the write.
+      await refuseClaimedByAnother(command.key, command.agent, deps.fleet);
       await deps.objects.put(command.key, body);
       await deps.objects.put(provenanceKey, provenanceText);
       return json({
@@ -199,7 +253,7 @@ async function executeWorkspaceCommand(command: WorkspaceCommand, deps: RunDeps,
     case "claim": {
       // A claim says "I am about to write here", so it is refused on the prefixes nobody writes to through this CLI.
       if (isReservedKey(command.key)) refuseReserved(command.key);
-      const result = await deps.fleet.claimArtifact(command.key, command.agent);
+      const result = await deps.fleet.claimArtifact(command.key, command.agent, { machine: command.machine, source: command.source });
       if (!result.acquired) {
         const owner = result.owner;
         throw new CliError(
@@ -210,12 +264,28 @@ async function executeWorkspaceCommand(command: WorkspaceCommand, deps: RunDeps,
               : `not claimed: "${command.key}" is held by ${owner.agent} since ${owner.acquiredAt}; wait for a release, or read "fleet owner --key ${command.key}" and "fleet status" before a forced release`,
         );
       }
-      return json({ type: command.type, key: command.key, acquired: true, agent: command.agent, acquiredAt: result.claim.acquiredAt });
+      return json({
+        type: command.type,
+        key: command.key,
+        acquired: true,
+        agent: command.agent,
+        machine: command.machine,
+        source: command.source,
+        acquiredAt: result.claim.acquiredAt,
+      });
     }
     case "release": {
       if (isReservedKey(command.key)) refuseReserved(command.key);
       const forced = command.force ?? false;
-      const released = await deps.fleet.releaseArtifact(command.key, command.agent, { force: forced });
+      // Forced: nothing to check when there is no claim to read, or when the claim is the agent's own.
+      const judged = forced ? await deps.fleet.artifactOwner(command.key) : null;
+      const refusal = forced && judged !== null && judged.agent !== command.agent ? await refusalToBreak(judged, command.key, deps, now) : null;
+      if (refusal !== null) throw new CliError(refusal);
+      // The lock is removed only if it is still the one that was judged; one that changed hands in between is left alone.
+      const released = await deps.fleet.releaseArtifact(command.key, command.agent, {
+        force: forced,
+        ...(judged === null ? {} : { expected: { agent: judged.agent, acquiredAt: judged.acquiredAt } }),
+      });
       // `released: false` covers both "nothing is claimed" and "a lock is present whose claim cannot be read";
       // the workspace API does not tell them apart, so the line says where to look.
       const hint = released || forced ? {} : { hint: `nothing was released; "fleet owner --key ${command.key}" shows the claim on record, if it can be read` };

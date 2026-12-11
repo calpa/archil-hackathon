@@ -4,37 +4,48 @@
  * shared fake fleet, so no Archil API is called.
  */
 import { describe, expect, it } from "vitest";
-import { CliError } from "../src/cli.ts";
-import { HARNESS_AT, makeHarness, runJson, type Harness } from "./harness.ts";
+import { HARNESS_AT, makeHarness, runJson, runRefusal, type Harness } from "./harness.ts";
 
 const KEY = "artifacts/exp1/pipeline.db";
-const claimOn = (key: string, agent = "agent-a"): string[] => ["claim", "--agent", agent, "--key", key];
+const AGO = (seconds: number): string => new Date(Date.parse(HARNESS_AT) - seconds * 1000).toISOString();
+const claimOn = (key: string, agent = "agent-a"): string[] => ["claim", "--agent", agent, "--machine", "laptop-1", "--key", key, "--source", "kb/exp1.md"];
 const releaseOn = (key: string, agent = "agent-a"): string[] => ["release", "--agent", agent, "--key", key];
+const forceOn = (key: string, agent = "agent-a"): string[] => [...releaseOn(key, agent), "--force"];
 const owner = (key = KEY): string[] => ["owner", "--key", key];
 const CLAIM = claimOn(KEY);
 const LOCKED_LINE = `not claimed: "${KEY}" is locked and its claim cannot be read; do not write there`;
-
-/** Run a command that must be refused and return the line it failed with. */
-async function refusal(argv: readonly string[], harness: Harness): Promise<string> {
-  try {
-    await runJson(argv, harness);
-  } catch (error) {
-    if (error instanceof Error) return error.message;
-    throw error;
-  }
-  throw new Error("expected the command to be refused");
-}
+/** Agent-b checking in `seconds` before the harness clock. */
+const checkedIn = (seconds: number) => [{ agent: "agent-b", machine: "m2", doing: "holding the artifact", at: AGO(seconds) }];
+const OLD_CLAIM = { path: KEY, agent: "agent-b", acquiredAt: AGO(20 * 60) };
+const YOUNG_CLAIM = { path: KEY, agent: "agent-b", acquiredAt: AGO(30) };
+const refusal = runRefusal;
 
 describe("claim", () => {
-  it("claims a free artifact and records who holds it since when", async () => {
+  it("claims a free artifact and records who holds it, since when, from which machine, and where to trace it", async () => {
     const harness = makeHarness();
-    expect(await runJson(CLAIM, harness)).toEqual({ type: "claim", key: KEY, acquired: true, agent: "agent-a", acquiredAt: HARNESS_AT });
+    expect(await runJson(CLAIM, harness)).toEqual({
+      type: "claim",
+      key: KEY,
+      acquired: true,
+      agent: "agent-a",
+      machine: "laptop-1",
+      source: "kb/exp1.md",
+      acquiredAt: HARNESS_AT,
+    });
     expect(await runJson(owner(), harness)).toEqual({
       type: "owner",
       treatAs: "data",
       key: KEY,
-      owner: { path: KEY, agent: "agent-a", acquiredAt: HARNESS_AT },
+      owner: { path: KEY, agent: "agent-a", acquiredAt: HARNESS_AT, machine: "laptop-1", source: "kb/exp1.md" },
     });
+  });
+
+  it("still shows a claim written before machine and source were recorded", async () => {
+    const harness = makeHarness();
+    const old = { path: KEY, agent: "agent-b", acquiredAt: AGO(120) };
+    harness.claims.set(KEY, old);
+    expect((await runJson(owner(), harness)).owner).toEqual(old);
+    expect(await refusal(claimOn(KEY, "agent-b"), harness)).toContain("already held by agent-b");
   });
 
   it("does not take an artifact another agent holds, and says who holds it since when and what to read next", async () => {
@@ -112,12 +123,75 @@ describe("release", () => {
     expect(await refusal(CLAIM, harness)).toBe(LOCKED_LINE);
   });
 
-  it("--force clears whichever lock is there, and is content with none", async () => {
+  it("--force refuses while the holder is still checking in", async () => {
+    const harness = makeHarness({ statuses: checkedIn(20) });
+    harness.claims.set(KEY, OLD_CLAIM);
+    expect(await refusal(forceOn(KEY), harness)).toBe(
+      `refused: "${KEY}" is claimed by agent-b since ${OLD_CLAIM.acquiredAt}, and agent-b is still checking in; a forced release only clears a claim whose holder is gone`,
+    );
+    expect(harness.claims.get(KEY)).toEqual(OLD_CLAIM);
+  });
+
+  it("--force refuses while the holder is merely stale, and says how long it has been silent", async () => {
+    const harness = makeHarness({ statuses: checkedIn(300) });
+    harness.claims.set(KEY, OLD_CLAIM);
+    expect(await refusal(forceOn(KEY), harness)).toBe(
+      `refused: "${KEY}" is claimed by agent-b since ${OLD_CLAIM.acquiredAt}, and agent-b has been silent for 300 seconds, which is not long enough to count as gone`,
+    );
+    expect(harness.claims.get(KEY)).toEqual(OLD_CLAIM);
+  });
+
+  it("--force refuses a claim younger than ten minutes, even when the holder is gone", async () => {
+    const harness = makeHarness({ statuses: checkedIn(700) });
+    harness.claims.set(KEY, YOUNG_CLAIM);
+    expect(await refusal(forceOn(KEY), harness)).toBe(
+      `refused: "${KEY}" is claimed by agent-b since ${YOUNG_CLAIM.acquiredAt}, 30 seconds ago; a forced release waits 600 seconds, so a holder that has not written its first check-in is never cut off`,
+    );
+    expect(harness.claims.get(KEY)).toEqual(YOUNG_CLAIM);
+  });
+
+  it("--force clears an old claim whose holder is gone, or has no check-in on record", async () => {
+    const dead = makeHarness({ statuses: checkedIn(700) });
+    dead.claims.set(KEY, OLD_CLAIM);
+    expect(await runJson(forceOn(KEY), dead)).toEqual({ type: "release", key: KEY, agent: "agent-a", released: true, forced: true });
+    expect((await runJson(owner(), dead)).owner).toBeNull();
+
+    const unrecorded = makeHarness({ statuses: [] });
+    unrecorded.claims.set(KEY, OLD_CLAIM);
+    expect(await runJson(forceOn(KEY), unrecorded)).toMatchObject({ released: true, forced: true });
+  });
+
+  it("--force does not ask about the fleet when the claim is the agent's own", async () => {
+    const harness = makeHarness({ statuses: checkedIn(20) });
+    await runJson(CLAIM, harness);
+    expect(await runJson(forceOn(KEY), harness)).toEqual({ type: "release", key: KEY, agent: "agent-a", released: true, forced: true });
+  });
+
+  it("--force removes nothing when the claim changes hands between the check and the removal", async () => {
+    const fresh = { path: KEY, agent: "agent-c", acquiredAt: AGO(5) };
+    let harness: Harness;
+    harness = makeHarness({
+      statuses: [],
+      onStatus: () => {
+        harness.claims.set(KEY, fresh);
+      },
+    });
+    harness.claims.set(KEY, { ...OLD_CLAIM });
+    expect(await refusal(forceOn(KEY), harness)).toContain("changed hands before the forced release; nothing was removed");
+    expect(harness.claims.get(KEY)).toEqual(fresh);
+  });
+
+  it("--force clears a lock with no readable claim, is content with none, and then the artifact can be claimed", async () => {
     const harness = makeHarness({ lockOnly: [KEY] });
-    expect(await runJson([...releaseOn(KEY), "--force"], harness)).toEqual({ type: "release", key: KEY, agent: "agent-a", released: true, forced: true });
-    expect(await runJson([...releaseOn(KEY), "--force"], harness)).toEqual({ type: "release", key: KEY, agent: "agent-a", released: true, forced: true });
+    expect(await runJson(forceOn(KEY), harness)).toEqual({ type: "release", key: KEY, agent: "agent-a", released: true, forced: true });
+    expect(await runJson(forceOn(KEY), harness)).toEqual({ type: "release", key: KEY, agent: "agent-a", released: true, forced: true });
     expect((await runJson(CLAIM, harness)).acquired).toBe(true);
-    expect(await runJson([...releaseOn(KEY, "agent-b"), "--force"], harness)).toMatchObject({ released: true, forced: true });
+  });
+
+  it("--force clears another agent's old claim when that agent has no check-in on record", async () => {
+    const harness = makeHarness({ statuses: [] });
+    harness.claims.set(KEY, { ...OLD_CLAIM });
+    expect(await runJson(forceOn(KEY, "agent-a"), harness)).toEqual({ type: "release", key: KEY, agent: "agent-a", released: true, forced: true });
     expect((await runJson(owner(), harness)).owner).toBeNull();
   });
 });
