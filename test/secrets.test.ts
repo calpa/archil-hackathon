@@ -1,9 +1,18 @@
 /**
- * Contract tests for secrets.ts: the rules that stop a write before it reaches the shared disk.
+ * Contract tests for secrets.ts: the rules that stop a write before it reaches the shared disk,
+ * and the one reporting rule that never stops it.
  * Every value below is synthetic; no real credential appears here.
  */
 import { describe, expect, it } from "vitest";
-import { decodeText, describeHits, findSecrets, findSecretsInBytes, looksBinary } from "../src/secrets.ts";
+import {
+  decodeText,
+  describeHits,
+  findLongTokens,
+  findLongTokensInBytes,
+  findSecrets,
+  findSecretsInBytes,
+  looksBinary,
+} from "../src/secrets.ts";
 
 const encoder = new TextEncoder();
 
@@ -27,7 +36,10 @@ describe("findSecrets", () => {
       ["assigned-secret", 'DB_PASSWORD = "abcdefghijklmnop1234"'],
     ];
     for (const [rule, line] of cases) {
-      expect(findSecrets(line).map((hit) => hit.rule), line).toContain(rule);
+      expect(
+        findSecrets(line).map((hit) => hit.rule),
+        line,
+      ).toContain(rule);
     }
   });
 
@@ -71,5 +83,22 @@ describe("byte helpers", () => {
     const binary = new Uint8Array([0, ...encoder.encode(`ghp_${"a".repeat(36)}`)]);
     expect(findSecretsInBytes(binary)).toEqual([]);
     expect(findSecretsInBytes(encoder.encode(`ghp_${"a".repeat(36)}`))).toHaveLength(1);
+  });
+});
+
+describe("findLongTokens", () => {
+  it("lists every run of 20 or more characters by line, as a preview and a length, never the run itself", () => {
+    const sha = "0b4b9d3739b7efb40ec4786b6704c279868c3bf5";
+    const name = "a_file_name_with_underscores_and_dashes_too";
+    const text = `short words only here\ncommit ${sha} merged\nand ${name}.md`;
+    expect(findLongTokens(text)).toEqual([
+      { line: 2, preview: `0b4b…(${sha.length})` },
+      { line: 3, preview: `a_fi…(${name.length})` },
+    ]);
+  });
+
+  it("finds nothing in ordinary prose or in binary content", () => {
+    expect(findLongTokens("the pipeline finished and the notes are in the folder")).toEqual([]);
+    expect(findLongTokensInBytes(new Uint8Array([0, ...encoder.encode("x".repeat(40))]))).toEqual([]);
   });
 });

@@ -84,25 +84,52 @@ Core APIs are in `src/fleet.ts`:
 `scripts/fleet.mjs` puts the same API behind one command per action, for agents and people alike. It reads `ARCHIL_API_KEY`, `ARCHIL_REGION`, and `ARCHIL_DISK_ID` from the environment, so a keychain wrapper or a secret manager can feed it; it reads no credential file and prints no secret.
 
 ```bash
-export FLEET_AGENTS=agent-a,agent-b        # the only agent ids allowed to write
+npm run fleet -- agents init --agent agent-a --machine laptop-1 --file agents.json   # once, when the list does not exist yet
 npm run fleet -- status
 npm run fleet -- list --since 2026-12-10T22:00:00
 npm run fleet -- check-in --agent agent-a --machine laptop-1 --doing "pipeline" --source "owner/repo@abc1234"
 npm run fleet -- handoff --agent agent-a --machine laptop-1 --topic exp1-done --file notes.md --source "owner/repo@abc1234"
-npm run fleet -- mirror --agent agent-a --machine laptop-1 --root ./notes --prefix kb/github-mirror/team --source "owner/repo" --commit abc1234
+npm run fleet -- mirror --agent agent-a --machine laptop-1 --root ./notes --prefix workspace/kb-mirror/team --source "owner/repo" --commit abc1234
 npm run fleet -- put --agent agent-a --machine laptop-1 --key shots/run.png --file run.png --source "run 12"
-npm run fleet -- get --key kb/github-mirror/team/notes.md --out notes.md
+npm run fleet -- get --key workspace/kb-mirror/team/notes.md --out notes.md
 ```
 
 Every write passes three gates before anything reaches the disk:
 
-- **Allow-list.** Only an agent id listed in `FLEET_AGENTS` may write; the list lives in the environment, never in the repository. A read carries no agent, so `status`, `list`, and `get` are never stopped.
-- **Secret scan.** Handoff text, mirrored files, and text put on the disk are scanned for credential shapes (private key blocks, vendor tokens, assigned secrets). One hit refuses the whole write and names the rule and the line.
+- **Allow-list.** The agents allowed to write are listed on the disk itself, at `memory/shared/agents.json`, so every machine reads the same list. An agent on that list creates it once with `agents init` and extends it with `agents add`; both record who made the change, from which machine, and where the decision is recorded. A read carries no agent, so `status`, `list`, and `get` are never stopped. The list is a guardrail against mistakes, not a security boundary: agents on one machine share that machine's key, and the `--agent` flag is the caller's own word. What holds is the key, one per machine and revocable on its own, plus review of what each listed agent wrote.
+- **Secret scan.** Handoff text, mirrored files, and text put on the disk are scanned for credential shapes (private key blocks, vendor tokens, assigned secrets). One hit refuses the whole write and names the rule and the line. Every run of 20 or more alphanumeric characters is also listed in the result for the writer to look at one by one, as its first four characters and its length. That part never blocks, because commit hashes and long file names are ordinary text.
 - **Provenance.** Every write records the agent, the machine, the time, and a `--source` to trace it back to: a check-in appends the source to its status line, a handoff closes with the source and the machine, a mirror publishes both in `<prefix>/_mirror.json` after the files, and a `put` stores both in `<key>.provenance.json`.
+
+The file handed to `agents init` is small:
+
+```json
+{
+  "version": 1,
+  "source": "the document or task card that records why these agents may write",
+  "agents": ["agent-a", "agent-b"]
+}
+```
 
 `mirror` is one-way and text-only: the repository stays the source of truth and the disk holds a copy. Dot files, `.git`, dependency and build directories, and symlinks are skipped; binary, empty, oversized, or non-UTF-8 files are refused. A single refusal writes nothing, because a partial mirror would look complete to the next reader.
 
 Each command prints one JSON line on success and one plain line on failure.
+
+### Feeding the key from a keychain
+
+On macOS the key can stay in the login keychain and be read at run time. `ARCHIL_DISK_ID` is not a secret and can be exported ahead of time. A wrapper like this one stops with the reason when the keychain is locked, instead of looking for a key in a file:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+key="$(security find-generic-password -s "${FLEET_KEYCHAIN_SERVICE:-tsugite}" -a "${FLEET_AGENT:?}" -w 2>/dev/null)" || {
+  echo "fleet: the login keychain is locked, or it holds no key for ${FLEET_AGENT}" >&2
+  exit 1
+}
+export ARCHIL_API_KEY="$key" ARCHIL_REGION=aws-us-east-1
+exec node scripts/fleet.mjs "$@"
+```
+
+While the keychain is locked, a shell started in a background session cannot read it and cannot show the unlock window. A person unlocks it with `security unlock-keychain` in a terminal, which asks for the password in the terminal itself.
 
 ## Validation results
 

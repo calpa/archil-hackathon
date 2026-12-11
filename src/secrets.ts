@@ -5,10 +5,20 @@
  * refuses the whole write and names the rule and the line, so a human decides.
  * The rules are deliberately broad; the cost of a false stop is one shortened
  * file, the cost of a miss is a credential on a shared disk.
+ *
+ * Next to the blocking rules there is one reporting rule: any run of 20 or
+ * more alphanumeric characters is listed for the writer to look at one by one.
+ * It never blocks, because commit hashes and long file names are ordinary text.
  */
 export interface SecretHit {
   rule: string;
   line: number;
+}
+
+export interface ReviewToken {
+  line: number;
+  /** The first four characters and the length, never the whole run. */
+  preview: string;
 }
 
 interface Rule {
@@ -34,6 +44,8 @@ const RULES: readonly Rule[] = [
   },
 ];
 
+const LONG_RUN = /[A-Za-z0-9_-]{20,}/g;
+
 /** Values that are template text, not credentials: an example file must not be refused. */
 const PLACEHOLDER = /^(?:replace|your|<|\$\{|xxx|changeme|example|todo|dummy|fake)/i;
 
@@ -52,6 +64,17 @@ export function findSecrets(text: string): SecretHit[] {
     }
   });
   return hits;
+}
+
+/** Runs of 20 or more alphanumeric characters, for the writer to look at; the preview never shows the whole run. */
+export function findLongTokens(text: string): ReviewToken[] {
+  const found: ReviewToken[] = [];
+  text.split("\n").forEach((line, index) => {
+    for (const match of line.matchAll(LONG_RUN)) {
+      found.push({ line: index + 1, preview: `${match[0].slice(0, 4)}…(${match[0].length})` });
+    }
+  });
+  return found;
 }
 
 /** A NUL byte in the leading sample is the practical test for "not text". */
@@ -73,6 +96,13 @@ export function findSecretsInBytes(body: Uint8Array): SecretHit[] {
   if (looksBinary(body)) return [];
   const text = decodeText(body);
   return text === null ? [] : findSecrets(text);
+}
+
+/** Long runs in text-like content; binary content has none to report. */
+export function findLongTokensInBytes(body: Uint8Array): ReviewToken[] {
+  if (looksBinary(body)) return [];
+  const text = decodeText(body);
+  return text === null ? [] : findLongTokens(text);
 }
 
 /** The reason the CLI prints when refusing content, e.g. `secret rule "github-token" on line 12`. */

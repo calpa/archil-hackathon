@@ -3,8 +3,8 @@
  *
  * Connection settings come from the environment (ARCHIL_API_KEY, ARCHIL_REGION,
  * ARCHIL_DISK_ID) so a keychain wrapper or a secret manager can feed them; the
- * CLI reads no credential file and prints no secret. FLEET_AGENTS is the
- * comma-separated list of agent ids allowed to write.
+ * CLI reads no credential file and prints no secret. The list of agents allowed
+ * to write lives on the disk itself, at memory/shared/agents.json.
  *
  * Every command prints one JSON line on success and one plain line on failure.
  */
@@ -35,8 +35,8 @@ try {
     objects: {
       put: (key, body) => disk.putObject(key, body),
       get: (key) => disk.getObject(key),
+      list: async (prefix) => (await disk.listObjects(prefix, { recursive: false })).objects.map((object) => object.key),
     },
-    allowedAgents: (process.env.FLEET_AGENTS ?? "").split(",").map((id) => id.trim()).filter(Boolean),
     readFile: (file) => new Uint8Array(readFileSync(file)),
     writeFile: (file, body) => {
       mkdirSync(path.dirname(file), { recursive: true });

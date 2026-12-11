@@ -6,22 +6,10 @@
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { agentIdSchema, topicSchema } from "./schemas.ts";
+import { machineSchema, sourceSchema } from "./labels.ts";
 
 /** An error meant for the person at the terminal: printed as one line, exit code 1. */
 export class CliError extends Error {}
-
-/** Machine label recorded with every write, so a reader knows where it came from. */
-export const machineSchema = z
-  .string()
-  .min(1)
-  .max(64)
-  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, "machine must be a short label: letters, digits, dot, underscore, hyphen");
-
-/**
- * Provenance: where a reader can trace a write back to. A repo path or commit,
- * or an object key on the disk. Required for every write.
- */
-export const sourceSchema = z.string().min(3).max(200);
 
 /** Object key or key prefix on the disk: a clean relative path, no leading or trailing slash. */
 export const keySchema = z
@@ -39,6 +27,9 @@ export const keySchema = z
 const doingSchema = z.string().min(1).max(200);
 const contentSchema = z.string().min(1).max(64 * 1024);
 const commitSchema = z.string().regex(/^[0-9a-f]{7,40}$/, "commit must be a hex sha");
+const pathSchema = z.string().min(1);
+
+const AGENTS_SUBCOMMANDS = ["list", "init", "add"];
 
 export const commandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("check-in"), agent: agentIdSchema, machine: machineSchema, doing: doingSchema, source: sourceSchema }),
@@ -47,10 +38,10 @@ export const commandSchema = z.discriminatedUnion("type", [
     .object({
       type: z.literal("handoff"),
       agent: agentIdSchema,
-      topic: topicSchema,
       machine: machineSchema,
+      topic: topicSchema,
       content: contentSchema.optional(),
-      file: z.string().min(1).optional(),
+      file: pathSchema.optional(),
       source: sourceSchema,
     })
     .refine((value) => (value.content === undefined) !== (value.file === undefined), "handoff takes exactly one of --text or --file"),
@@ -59,20 +50,16 @@ export const commandSchema = z.discriminatedUnion("type", [
     type: z.literal("mirror"),
     agent: agentIdSchema,
     machine: machineSchema,
-    root: z.string().min(1),
+    root: pathSchema,
     prefix: keySchema,
     commit: commitSchema.optional(),
     source: sourceSchema,
   }),
-  z.object({ type: z.literal("get"), key: keySchema, out: z.string().min(1) }),
-  z.object({
-    type: z.literal("put"),
-    agent: agentIdSchema,
-    machine: machineSchema,
-    key: keySchema,
-    file: z.string().min(1),
-    source: sourceSchema,
-  }),
+  z.object({ type: z.literal("get"), key: keySchema, out: pathSchema }),
+  z.object({ type: z.literal("put"), agent: agentIdSchema, machine: machineSchema, key: keySchema, file: pathSchema, source: sourceSchema }),
+  z.object({ type: z.literal("agents-list") }),
+  z.object({ type: z.literal("agents-init"), agent: agentIdSchema, machine: machineSchema, file: pathSchema }),
+  z.object({ type: z.literal("agents-add"), agent: agentIdSchema, machine: machineSchema, add: agentIdSchema, source: sourceSchema }),
 ]);
 export type Command = z.infer<typeof commandSchema>;
 
@@ -90,6 +77,7 @@ const OPTIONS = {
   key: { type: "string" },
   out: { type: "string" },
   file: { type: "string" },
+  add: { type: "string" },
 } as const;
 
 export const USAGE = `fleet <command> [options]
@@ -101,9 +89,13 @@ export const USAGE = `fleet <command> [options]
   mirror    --agent <id> --machine <name> --root <dir> --prefix <key prefix> --source <where> [--commit <sha>]
   get       --key <object key> --out <file>
   put       --agent <id> --machine <name> --key <object key> --file <path> --source <where>
+  agents    list
+            init --agent <id> --machine <name> --file <path>
+            add  --agent <id> --machine <name> --add <id> --source <where>
 
-Environment: ARCHIL_API_KEY, ARCHIL_REGION, ARCHIL_DISK_ID, and FLEET_AGENTS
-(comma-separated agent ids allowed to write). Nothing is read from a file and
+Environment: ARCHIL_API_KEY, ARCHIL_REGION, ARCHIL_DISK_ID, fed by a keychain
+wrapper or a secret manager. The list of agents allowed to write lives on the
+disk at memory/shared/agents.json. Nothing is read from a credential file and
 nothing secret is printed.`;
 
 function describe(error: z.ZodError): string {
@@ -123,8 +115,17 @@ export function parseCommand(argv: readonly string[]): Command {
   } catch (error) {
     throw new CliError(error instanceof Error ? error.message : String(error));
   }
-  const [type, ...rest] = positionals;
-  if (!type || rest.length > 0) throw new CliError(`expected exactly one command\n${USAGE}`);
+  const [name, sub, ...rest] = positionals;
+  let type = name;
+  if (name === "agents") {
+    if (sub === undefined || !AGENTS_SUBCOMMANDS.includes(sub)) {
+      throw new CliError(`agents takes one of: ${AGENTS_SUBCOMMANDS.join(", ")}\n${USAGE}`);
+    }
+    type = `agents-${sub}`;
+  }
+  if (!type || rest.length > 0 || (name !== "agents" && sub !== undefined)) {
+    throw new CliError(`expected exactly one command\n${USAGE}`);
+  }
   const result = commandSchema.safeParse({
     type,
     agent: values.agent,
@@ -140,15 +141,8 @@ export function parseCommand(argv: readonly string[]): Command {
     key: values.key,
     out: values.out,
     file: values.file,
+    add: values.add,
   });
   if (!result.success) throw new CliError(describe(result.error));
   return result.data;
-}
-
-/** Only an agent id on the allow-list may write; the list lives in the environment, never in the repo. */
-export function assertWriter(command: Command, allowedAgents: readonly string[]): void {
-  if (!("agent" in command)) return;
-  if (!allowedAgents.includes(command.agent)) {
-    throw new CliError(`agent "${command.agent}" is not in FLEET_AGENTS, so it may not write`);
-  }
 }
