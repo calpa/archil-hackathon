@@ -252,20 +252,28 @@ export class FleetWorkspace {
    * Protocol for writers: claim → write → handoff (or release). Never write
    * an artifact you do not own.
    *
+   * `provenance` records which machine made the claim and where to trace it
+   * back to; both are optional so older callers are unaffected.
+   *
    * @returns `{ acquired: true, claim }` on success, or `{ acquired: false, owner }`
    *          where owner is the current claim if one is recorded
    */
   async claimArtifact(
     path: string,
     agent: string,
+    provenance: { machine?: string; source?: string } = {},
   ): Promise<{ acquired: true; claim: ArtifactClaim } | { acquired: false; owner: ArtifactClaim | null }> {
     const safePath = artifactPathSchema.parse(path);
     const safeAgent = agentIdSchema.parse(agent);
     const lockDir = `${DISK_ROOT}/memory/locks/${lockNameForPath(safePath)}`;
+    // Machine and source go into the claim document when given; a caller that
+    // gives none writes a claim that reads exactly like one from before they existed.
     const claim: ArtifactClaim = artifactClaimSchema.parse({
       path: safePath,
       agent: safeAgent,
       acquiredAt: new Date().toISOString(),
+      ...(provenance.machine === undefined ? {} : { machine: provenance.machine }),
+      ...(provenance.source === undefined ? {} : { source: provenance.source }),
     });
     // Atomic publish: owner file and claim document are written inside a private
     // candidate directory first, then the whole directory is renamed onto the lock

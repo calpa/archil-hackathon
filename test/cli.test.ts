@@ -6,10 +6,11 @@ import { describe, expect, it } from "vitest";
 import { CliError, isReservedKey, parseCommand } from "../src/cli.ts";
 
 const CHECK_IN = ["check-in", "--agent", "agent-a", "--machine", "laptop-1", "--doing", "writing docs", "--source", "kb/notes.md"];
+const CLAIM = ["claim", "--agent", "agent-a", "--machine", "laptop-1", "--key", "artifacts/exp1/pipeline.db", "--source", "kb/exp1.md"];
 
 describe("parseCommand", () => {
   it("parses a claim, a release (with or without --force), and a lookup of the owner", () => {
-    expect(parseCommand(["claim", "--agent", "agent-a", "--key", "artifacts/exp1/pipeline.db"])).toEqual({ type: "claim", agent: "agent-a", key: "artifacts/exp1/pipeline.db" });
+    expect(parseCommand(CLAIM)).toEqual({ type: "claim", agent: "agent-a", machine: "laptop-1", key: "artifacts/exp1/pipeline.db", source: "kb/exp1.md" });
     expect(parseCommand(["release", "--agent", "agent-a", "--key", "artifacts/exp1/pipeline.db"])).toEqual({ type: "release", agent: "agent-a", key: "artifacts/exp1/pipeline.db" });
     expect(parseCommand(["release", "--agent", "agent-a", "--key", "artifacts/exp1/pipeline.db", "--force"])).toEqual({
       type: "release",
@@ -18,8 +19,8 @@ describe("parseCommand", () => {
       force: true,
     });
     expect(parseCommand(["owner", "--key", "artifacts/exp1/pipeline.db"])).toEqual({ type: "owner", key: "artifacts/exp1/pipeline.db" });
-    // A claim records who and when only: the options that describe a write are not part of it.
-    expect(() => parseCommand(["claim", "--agent", "agent-a", "--machine", "laptop-1", "--key", "a/b.db", "--source", "kb/exp1.md"])).toThrow(/does not take --machine/);
+    // A claim records where it came from, like every other write: no machine and no source, no claim.
+    expect(() => parseCommand(["claim", "--agent", "agent-a", "--key", "a/b.db"])).toThrow(/machine/);
     expect(() => parseCommand(["put", "--agent", "agent-a", "--machine", "laptop-1", "--key", "a/b.db", "--file", "b.db", "--source", "kb", "--topic", "exp1"])).toThrow(
       /does not take --topic/,
     );
@@ -38,7 +39,7 @@ describe("parseCommand", () => {
       mirror: ["mirror", "--agent", "agent-a", "--machine", "laptop-1", "--root", "./notes", "--prefix", "workspace/kb-mirror/team", "--source", "owner/repo"],
       get: ["get", "--key", "workspace/kb-mirror/team/notes.md", "--out", "notes.md"],
       put: ["put", "--agent", "agent-a", "--machine", "laptop-1", "--key", "shots/run.png", "--file", "run.png", "--source", "run 12"],
-      claim: ["claim", "--agent", "agent-a", "--key", "artifacts/exp1/pipeline.db"],
+      claim: CLAIM,
       owner: ["owner", "--key", "artifacts/exp1/pipeline.db"],
       "agents-list": ["agents", "list"],
       "agents-init": ["agents", "init", "--agent", "agent-a", "--machine", "laptop-1", "--file", "agents.json"],

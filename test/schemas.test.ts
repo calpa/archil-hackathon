@@ -127,6 +127,12 @@ describe("artifactClaimSchema", () => {
     const c = { path: "exp1/pipeline.db", agent: "agent-a", acquiredAt: "2026-12-10T09:00:00.000Z" };
     expect(artifactClaimSchema.parse(c).agent).toBe("agent-a");
   });
+  it("records where a claim came from, and still reads a claim written before that was recorded", () => {
+    const old = { path: "exp1/pipeline.db", agent: "agent-a", acquiredAt: "2026-12-10T09:00:00.000Z" };
+    expect(artifactClaimSchema.parse(old)).toEqual(old);
+    expect(artifactClaimSchema.parse({ ...old, machine: "laptop-1", source: "kb/exp1.md" })).toMatchObject({ machine: "laptop-1", source: "kb/exp1.md" });
+    expect(artifactClaimSchema.safeParse({ ...old, machine: "has spaces" }).success).toBe(false);
+  });
   it("rejects missing fields and bad timestamps", () => {
     expect(artifactClaimSchema.safeParse({ path: "exp1/pipeline.db", agent: "agent-a" }).success).toBe(false);
     expect(
