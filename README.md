@@ -79,6 +79,62 @@ Core APIs are in `src/fleet.ts`:
 - `execInWorkspace` — serverless compute inside the shared workspace
 - `claimArtifact` / `releaseArtifact` / `artifactOwner` — single-writer artifact ownership
 
+## Fleet CLI
+
+`scripts/fleet.mjs` puts the same API behind one command per action, for agents and people alike. It reads `ARCHIL_API_KEY`, `ARCHIL_REGION`, and `ARCHIL_DISK_ID` from the environment, so a keychain wrapper or a secret manager can feed it; it reads no credential file and prints no secret.
+
+```bash
+npm run fleet -- agents init --agent agent-a --machine laptop-1 --file agents.json   # once, when the list does not exist yet
+npm run fleet -- status
+npm run fleet -- ls --prefix workspace/kb-mirror/team
+npm run fleet -- list --since 2026-12-10T22:00:00Z
+npm run fleet -- check-in --agent agent-a --machine laptop-1 --doing "pipeline" --source "owner/repo@abc1234"
+npm run fleet -- handoff --agent agent-a --machine laptop-1 --topic exp1-done --file notes.md --source "owner/repo@abc1234"
+npm run fleet -- mirror --agent agent-a --machine laptop-1 --root ./notes --prefix workspace/kb-mirror/team --source "owner/repo" --commit abc1234
+npm run fleet -- put --agent agent-a --machine laptop-1 --key shots/run.png --file run.png --source "run 12"
+npm run fleet -- get --key workspace/kb-mirror/team/notes.md --out notes.md
+npm run fleet -- show --key workspace/kb-mirror/team/notes.md   # the only command that prints text from the disk, between DATA markers
+```
+
+Every write passes three gates before anything reaches the disk:
+
+- **Allow-list.** The agents allowed to write are listed on the disk itself, at `memory/shared/agents.json`, so every machine reads the same list. An agent on that list creates it once with `agents init` and extends it with `agents add`; both record who made the change, from which machine, and where the decision is recorded. A read carries no agent, so `status`, `list`, `ls`, `show`, `get`, and `agents list` are never stopped. The list is a guardrail against mistakes, not an access control: agents on one machine share that machine's key, and the `--agent` flag is the caller's own word, so the list stops a typo, not an attempt. What holds is the key, one per machine and revocable on its own, plus review of what each listed agent wrote.
+- **Secret scan.** The whole content that would reach the disk is scanned, provenance lines included: the status line, a note with its source and machine, the mirror manifest, the provenance record of a `put`, the allow-list, and every mirrored file or `put` file, binary included, because every rule is an ASCII shape and the bytes are read as Latin-1. One hit refuses the whole write, before anything is written, and names the rule and the line. Every run of 20 or more alphanumeric characters in text is also listed in the result for the writer to look at one by one, as its first four characters and its length. That part never blocks, because commit hashes and long file names are ordinary text.
+- **Provenance.** Every write records the agent, the machine, the time, and a `--source` to trace it back to: a check-in appends the source to its status line, a handoff closes with the source and the machine, a mirror publishes both in `<prefix>/_mirror.json` after the files, and a `put` stores both in `<key>.provenance.json`.
+
+`put` and `mirror` never write under `agents/` or `memory/`. Heartbeats, handoffs, locks, and the allow-list change only through their own commands, so a free-form write cannot overwrite another agent's record.
+
+The file handed to `agents init` is small:
+
+```json
+{
+  "version": 1,
+  "source": "the document or task card that records why these agents may write",
+  "agents": ["agent-a", "agent-b"]
+}
+```
+
+`mirror` is one-way and text-only: the repository stays the source of truth and the disk holds a copy. Dot files, `.git`, dependency and build directories, and symlinks are skipped; binary, empty, oversized, or non-UTF-8 files are refused. A single refusal writes nothing, because a partial mirror would look complete to the next reader.
+
+Each command prints one JSON line on success and one plain line on failure, with one exception. Whatever comes back is data: `status`, `list`, `ls`, and `agents list` carry `treatAs: "data"`. `status` returns each agent's status line and `list` each note's key, header, and provenance, both read from the disk; a note's body is never returned. A body is printed only by `show`: capped at 1 MiB, with control characters shown as their escapes, between `DATA BEGIN` and `DATA END` lines that carry the line count and the SHA-256 of the text and say it is data, not instructions. `--since` is validated before any connection is opened and has to name its time zone.
+
+### Feeding the key from a keychain
+
+On macOS the key can stay in the login keychain and be read at run time. `ARCHIL_DISK_ID` is not a secret and can be exported ahead of time. A wrapper like this one stops with the reason when the keychain is locked, instead of looking for a key in a file:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+key="$(security find-generic-password -s "${FLEET_KEYCHAIN_SERVICE:-tsugite}" -a "${FLEET_AGENT:?}" -w 2>/dev/null)" || {
+  echo "fleet: the login keychain is locked, or it holds no key for ${FLEET_AGENT}" >&2
+  exit 1
+}
+export ARCHIL_API_KEY="$key" ARCHIL_REGION=aws-us-east-1
+exec node scripts/fleet.mjs "$@"
+```
+
+While the keychain is locked, a shell started in a background session cannot read it and cannot show the unlock window. A person unlocks it with `security unlock-keychain` in a terminal, which asks for the password in the terminal itself.
+
 ## Validation results
 
 Measured on 2026-12-09 against a Developer-plan disk in `aws-us-east-1`:
@@ -114,7 +170,7 @@ The platform natively supports `maxTtlSeconds`, `idleTtlSeconds`, and `onTimeout
 ```bash
 npm run typecheck   # strict TypeScript
 npm test            # schema, boundary, and concurrency contract tests
-npm run demo        # end-to-end regression against a real Archil disk
+npm run fleet -- --help   # the command surface, with no connection opened
 ```
 
 The codebase uses strict TypeScript and zod validation at both write and read boundaries. Invalid input is rejected before it reaches the disk; malformed records read back from the shared disk are skipped instead of corrupting the whole fleet view.
@@ -122,11 +178,12 @@ The codebase uses strict TypeScript and zod validation at both write and read bo
 ## Repository layout
 
 ```text
-src/                  FleetWorkspace API, zod contracts, concurrency
-                      protocol, TTL-enforced sandbox lifecycle
+src/                  FleetWorkspace API, fleet CLI (cli, run, mirror, secrets),
+                      zod contracts, concurrency protocol, TTL-enforced sandbox lifecycle
 test/                 Contract tests; no live Archil calls
 scripts/demo-fleet.mjs
                       End-to-end shared workspace demo
+scripts/fleet.mjs     Fleet CLI: one command per fleet action
 scripts/validation/   Reproducible validation and historical write scripts
 ```
 
@@ -140,13 +197,13 @@ Measured validation cost was below $0.01. The important cost constraint is sandb
 - [x] Validate sandbox lifecycle and persistence
 - [x] Build the FleetWorkspace MVP
 - [x] Harden schemas and workspace boundary validation
-- [ ] Run the demo from two physically separate machines
+- [x] Run the workspace across physically separate machines (on 2026-12-11 three machines checked in on one disk and read each other's handoffs)
 - [ ] Record the public demo video
 - [ ] Publish the submission post with the repo and video links
 
 ## Security notes
 
-- API keys belong only in `.env` or a secret manager.
+- API keys belong in a keychain or a secret manager and reach the CLI through the environment at run time; `.env` is a local fallback for the demo and is gitignored. Nothing in this repository prints one.
 - Handoff object keys are append-only for auditability.
 - Agent ids, handoff topics, workspace subdirectories, and exec command length are validated before use.
 - `execInWorkspace` takes an arbitrary shell string **by design** — it is the compute primitive, not user input. Treat it like `eval` inside your own infrastructure: only trusted fleet code should compose commands. What *is* validated is everything structural around it (subdirectory, artifact paths, agent ids, command length), so injection through workspace data is not possible.
