@@ -2,7 +2,7 @@
 export interface FleetLike {
   checkIn(agent: string, machine: string, doing: string): Promise<void>;
   writeHandoff(agent: string, topic: string, content: string): Promise<string>;
-  listHandoffs(since?: string): Promise<Array<{ key: string; agent: string; topic: string; writtenAt: string }>>;
+  listHandoffs(since?: string): Promise<Array<{ key: string; agent: string; topic: string; writtenAt: string; content: string }>>;
   fleetStatus(): Promise<Array<{ agent: string; machine: string; doing: string; at: string }>>;
 }
 
@@ -10,6 +10,6 @@ export interface FleetLike {
 export interface ObjectsLike {
   put(key: string, body: string | Uint8Array): Promise<unknown>;
   get(key: string): Promise<Uint8Array>;
-  /** Keys directly under a prefix, without descending into it. */
-  list(prefix: string): Promise<string[]>;
+  /** Keys and sub-prefixes (ending in a slash) under a slash-terminated prefix; its own level only unless `recursive` is set. */
+  list(prefix: string, recursive?: boolean): Promise<string[]>;
 }

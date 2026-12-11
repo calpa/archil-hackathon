@@ -3,7 +3,7 @@
  * Pure logic; no Archil API is called.
  */
 import { describe, expect, it } from "vitest";
-import { CliError, parseCommand, USAGE } from "../src/cli.ts";
+import { CliError, isReservedKey, parseCommand, USAGE } from "../src/cli.ts";
 
 const CHECK_IN = ["check-in", "--agent", "agent-a", "--machine", "laptop-1", "--doing", "writing docs", "--source", "kb/notes.md"];
 
@@ -60,11 +60,15 @@ describe("parseCommand", () => {
     ).toThrow("handoff takes exactly one of --text or --file");
   });
 
-  it("parses the read commands, with and without a filter", () => {
+  it("parses the read commands, and insists that --since names its time zone", () => {
     expect(parseCommand(["status"])).toEqual({ type: "status" });
     expect(parseCommand(["list"])).toEqual({ type: "list", since: undefined });
-    expect(parseCommand(["list", "--since", "2026-12-10T22:00:00"])).toEqual({ type: "list", since: "2026-12-10T22:00:00" });
-    expect(parseCommand(["get", "--key", "kb/a.md", "--out", "a.md"])).toEqual({ type: "get", key: "kb/a.md", out: "a.md" });
+    expect(parseCommand(["list", "--since", "2026-12-10T22:00:00Z"])).toEqual({ type: "list", since: "2026-12-10T22:00:00Z" });
+    expect(parseCommand(["list", "--since", "2026-12-11T06:31:00+08:00"])).toEqual({ type: "list", since: "2026-12-11T06:31:00+08:00" });
+    expect(parseCommand(["ls"])).toEqual({ type: "ls", prefix: undefined, recursive: undefined });
+    expect(parseCommand(["ls", "--prefix", "workspace", "--recursive"])).toEqual({ type: "ls", prefix: "workspace", recursive: true });
+    expect(parseCommand(["show", "--key", "workspace/a.md"])).toEqual({ type: "show", key: "workspace/a.md" });
+    expect(parseCommand(["get", "--key", "workspace/a.md", "--out", "a.md"])).toEqual({ type: "get", key: "workspace/a.md", out: "a.md" });
   });
 
   it("parses the three agents subcommands and nothing else under agents", () => {
@@ -100,6 +104,8 @@ describe("parseCommand", () => {
       ["handoff", "--agent", "Agent-A", "--machine", "m", "--topic", "exp1", "--text", "x", "--source", "abc"],
       ["handoff", "--agent", "agent-a", "--topic", "exp1", "--text", "x", "--source", "abc"],
       ["check-in", "--agent", "agent-a", "--machine", "m", "--doing", "x"],
+      ["list", "--since", "2026-12-10T22:00:00"],
+      ["list", "--since", "2026-12-11 06:31"],
     ];
     for (const argv of bad) expect(() => parseCommand(argv), argv.join(" ")).toThrow(CliError);
   });
@@ -107,5 +113,14 @@ describe("parseCommand", () => {
   it("prints the whole surface for a bare or unknown command", () => {
     expect(() => parseCommand([])).toThrow(USAGE);
     expect(() => parseCommand(["agents"])).toThrow(USAGE);
+  });
+});
+
+describe("isReservedKey", () => {
+  it("holds the prefixes the workspace writes through its own commands", () => {
+    for (const key of ["agents/agent-b/status.json", "memory/handoffs/x.md", "memory/shared/agents.json", "memory/locks/exp1"]) {
+      expect(isReservedKey(key), key).toBe(true);
+    }
+    for (const key of ["workspace/a.md", "shots/run.png", "agents"]) expect(isReservedKey(key), key).toBe(false);
   });
 });

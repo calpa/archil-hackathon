@@ -12,7 +12,7 @@
     "vitest": "^5.1.2"
   },
   "scripts": {
-    "typecheck": "tsc",
+    "typecheck": "tsc && node --check scripts/fleet.mjs && node --check scripts/demo-fleet.mjs",
     "test": "vitest run",
     "fleet": "node scripts/fleet.mjs",
     "demo": "node --env-file=.env scripts/demo-fleet.mjs"

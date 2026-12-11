@@ -5,11 +5,22 @@
  */
 import { parseArgs } from "node:util";
 import { z } from "zod";
-import { agentIdSchema, topicSchema } from "./schemas.ts";
 import { machineSchema, sourceSchema } from "./labels.ts";
+import { agentIdSchema, topicSchema } from "./schemas.ts";
 
 /** An error meant for the person at the terminal: printed as one line, exit code 1. */
 export class CliError extends Error {}
+
+/**
+ * Key prefixes that `put` and `mirror` never write to. Heartbeats, handoffs,
+ * locks, and the allow-list each have their own command, so a free-form write
+ * cannot overwrite another agent's record.
+ */
+const RESERVED_PREFIXES = ["agents/", "memory/"];
+
+export function isReservedKey(key: string): boolean {
+  return RESERVED_PREFIXES.some((prefix) => key.startsWith(prefix));
+}
 
 /** Object key or key prefix on the disk: a clean relative path, no leading or trailing slash. */
 export const keySchema = z
@@ -28,6 +39,14 @@ const doingSchema = z.string().min(1).max(200);
 const contentSchema = z.string().min(1).max(64 * 1024);
 const commitSchema = z.string().regex(/^[0-9a-f]{7,40}$/, "commit must be a hex sha");
 const pathSchema = z.string().min(1);
+/** Compared as a moment, so it has to name its time zone; a bare local time would silently mean something else. */
+const sinceSchema = z
+  .string()
+  .max(40)
+  .refine(
+    (value) => z.iso.datetime({ offset: true }).safeParse(value).success,
+    "since must be an ISO 8601 timestamp with a time zone, for example 2026-12-10T22:00:00Z",
+  );
 
 const AGENTS_SUBCOMMANDS = ["list", "init", "add"];
 
@@ -45,7 +64,9 @@ export const commandSchema = z.discriminatedUnion("type", [
       source: sourceSchema,
     })
     .refine((value) => (value.content === undefined) !== (value.file === undefined), "handoff takes exactly one of --text or --file"),
-  z.object({ type: z.literal("list"), since: z.string().min(1).max(40).optional() }),
+  z.object({ type: z.literal("list"), since: sinceSchema.optional() }),
+  z.object({ type: z.literal("ls"), prefix: keySchema.optional(), recursive: z.boolean().optional() }),
+  z.object({ type: z.literal("show"), key: keySchema }),
   z.object({
     type: z.literal("mirror"),
     agent: agentIdSchema,
@@ -71,8 +92,9 @@ const OPTIONS = {
   text: { type: "string" },
   source: { type: "string" },
   since: { type: "string" },
-  root: { type: "string" },
   prefix: { type: "string" },
+  recursive: { type: "boolean" },
+  root: { type: "string" },
   commit: { type: "string" },
   key: { type: "string" },
   out: { type: "string" },
@@ -85,7 +107,9 @@ export const USAGE = `fleet <command> [options]
   check-in  --agent <id> --machine <name> --doing <text> --source <where>
   status
   handoff   --agent <id> --machine <name> --topic <kebab-case> (--file <path> | --text <text>) --source <where>
-  list      [--since <iso>]
+  list      [--since <iso with time zone>]
+  ls        [--prefix <key prefix>] [--recursive]
+  show      --key <object key>
   mirror    --agent <id> --machine <name> --root <dir> --prefix <key prefix> --source <where> [--commit <sha>]
   get       --key <object key> --out <file>
   put       --agent <id> --machine <name> --key <object key> --file <path> --source <where>
@@ -107,11 +131,11 @@ function describe(error: z.ZodError): string {
 /** Parse argv into a validated command, or throw a CliError that says what is wrong. */
 export function parseCommand(argv: readonly string[]): Command {
   let positionals: string[];
-  let values: Record<string, string | undefined>;
+  let values: Record<string, string | boolean | undefined>;
   try {
     const parsed = parseArgs({ args: [...argv], options: OPTIONS, allowPositionals: true, strict: true });
     positionals = parsed.positionals;
-    values = parsed.values as Record<string, string | undefined>;
+    values = parsed.values as Record<string, string | boolean | undefined>;
   } catch (error) {
     throw new CliError(error instanceof Error ? error.message : String(error));
   }
@@ -135,8 +159,9 @@ export function parseCommand(argv: readonly string[]): Command {
     content: values.text,
     source: values.source,
     since: values.since,
-    root: values.root,
     prefix: values.prefix,
+    recursive: values.recursive,
+    root: values.root,
     commit: values.commit,
     key: values.key,
     out: values.out,

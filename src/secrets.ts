@@ -10,6 +10,8 @@
  * more alphanumeric characters is listed for the writer to look at one by one.
  * It never blocks, because commit hashes and long file names are ordinary text.
  */
+import { CliError } from "./cli.ts";
+
 export interface SecretHit {
   rule: string;
   line: number;
@@ -108,4 +110,10 @@ export function findLongTokensInBytes(body: Uint8Array): ReviewToken[] {
 /** The reason the CLI prints when refusing content, e.g. `secret rule "github-token" on line 12`. */
 export function describeHits(hits: readonly SecretHit[]): string {
   return hits.map((hit) => `secret rule "${hit.rule}" on line ${hit.line}`).join(", ");
+}
+
+/** Refuse text that carries a secret; `what` names the field or object in the message. Nothing is written. */
+export function refuseSecrets(text: string, what: string): void {
+  const hits = findSecrets(text);
+  if (hits.length > 0) throw new CliError(`refused, nothing written: ${what}: ${describeHits(hits)}`);
 }
