@@ -22,7 +22,8 @@ export const MIN_SANDBOX_TTL_SECONDS = 60;
 /**
  * Default sandbox lifetime: 15 minutes (fleet-agreed 2026-12-11, documented in
  * README). Fifteen minutes covers a realistic work session while bounding the
- * blast radius of a forgotten sandbox at about $0.11.
+ * blast radius of a forgotten sandbox at about $0.05 (about $137 a month if one
+ * were left on continuously, the figure the README quotes).
  */
 export const DEFAULT_SANDBOX_TTL_SECONDS = 900;
 

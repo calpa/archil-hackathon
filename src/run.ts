@@ -196,6 +196,28 @@ async function executeWorkspaceCommand(command: WorkspaceCommand, deps: RunDeps,
         ...reviewOf(findLongTokensInBytes(body)),
       });
     }
+    case "claim": {
+      // A claim says "I am about to write here", so it is refused on the prefixes nobody writes to through this CLI.
+      if (isReservedKey(command.key)) refuseReserved(command.key);
+      const result = await deps.fleet.claimArtifact(command.key, command.agent);
+      if (!result.acquired) {
+        throw new CliError(
+          result.owner === null
+            ? `not claimed: "${command.key}" is locked and its claim cannot be read; do not write there`
+            : `not claimed: "${command.key}" is held by ${result.owner.agent} since ${result.owner.acquiredAt}; wait for a release, or check "fleet status" before a forced release`,
+        );
+      }
+      return json({ type: command.type, key: command.key, acquired: true, agent: command.agent, acquiredAt: result.claim.acquiredAt });
+    }
+    case "release": {
+      if (isReservedKey(command.key)) refuseReserved(command.key);
+      const forced = command.force ?? false;
+      const released = await deps.fleet.releaseArtifact(command.key, command.agent, { force: forced });
+      return json({ type: command.type, key: command.key, agent: command.agent, released, forced });
+    }
+    case "owner":
+      // The claim document comes back as data: whatever an agent wrote there is not a message to the reader.
+      return json({ type: command.type, treatAs: "data", key: command.key, owner: await deps.fleet.artifactOwner(command.key) });
   }
 }
 

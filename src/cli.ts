@@ -82,6 +82,10 @@ export const commandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("agents-list") }),
   z.object({ type: z.literal("agents-init"), agent: agentIdSchema, machine: machineSchema, file: pathSchema }),
   z.object({ type: z.literal("agents-add"), agent: agentIdSchema, machine: machineSchema, add: agentIdSchema, source: sourceSchema }),
+  // `force` is spelled out as "must be absent" on every command but release, so a stray --force fails to parse instead of being ignored.
+  z.object({ type: z.literal("claim"), agent: agentIdSchema, machine: machineSchema, key: keySchema, source: sourceSchema, force: z.undefined() }),
+  z.object({ type: z.literal("release"), agent: agentIdSchema, machine: machineSchema, key: keySchema, source: sourceSchema, force: z.boolean().optional() }),
+  z.object({ type: z.literal("owner"), key: keySchema, force: z.undefined() }),
 ]);
 export type Command = z.infer<typeof commandSchema>;
 
@@ -101,6 +105,7 @@ const OPTIONS = {
   out: { type: "string" },
   file: { type: "string" },
   add: { type: "string" },
+  force: { type: "boolean" },
 } as const;
 
 export const USAGE = `fleet <command> [options]
@@ -114,6 +119,9 @@ export const USAGE = `fleet <command> [options]
   mirror    --agent <id> --machine <name> --root <dir> --prefix <key prefix> --source <where> [--commit <sha>]
   get       --key <object key> --out <file>
   put       --agent <id> --machine <name> --key <object key> --file <path> --source <where>
+  claim     --agent <id> --machine <name> --key <artifact path> --source <where>
+  release   --agent <id> --machine <name> --key <artifact path> --source <where> [--force]
+  owner     --key <artifact path>
   agents    list
             init --agent <id> --machine <name> --file <path>
             add  --agent <id> --machine <name> --add <id> --source <where>
@@ -168,6 +176,7 @@ export function parseCommand(argv: readonly string[]): Command {
     out: values.out,
     file: values.file,
     add: values.add,
+    force: values.force,
   });
   if (!result.success) throw new CliError(describe(result.error));
   return result.data;

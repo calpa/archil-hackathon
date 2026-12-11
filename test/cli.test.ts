@@ -8,6 +8,31 @@ import { CliError, isReservedKey, parseCommand } from "../src/cli.ts";
 const CHECK_IN = ["check-in", "--agent", "agent-a", "--machine", "laptop-1", "--doing", "writing docs", "--source", "kb/notes.md"];
 
 describe("parseCommand", () => {
+  it("parses a claim, a release (with or without --force), and a lookup of the owner", () => {
+    expect(parseCommand(["claim", "--agent", "agent-a", "--machine", "laptop-1", "--key", "artifacts/exp1/pipeline.db", "--source", "kb/exp1.md"])).toEqual({
+      type: "claim",
+      agent: "agent-a",
+      machine: "laptop-1",
+      key: "artifacts/exp1/pipeline.db",
+      source: "kb/exp1.md",
+    });
+    expect(parseCommand(["release", "--agent", "agent-a", "--machine", "laptop-1", "--key", "artifacts/exp1/pipeline.db", "--source", "kb/exp1.md"])).toEqual({
+      type: "release",
+      agent: "agent-a",
+      machine: "laptop-1",
+      key: "artifacts/exp1/pipeline.db",
+      source: "kb/exp1.md",
+    });
+    expect(
+      parseCommand(["release", "--agent", "agent-a", "--machine", "laptop-1", "--key", "artifacts/exp1/pipeline.db", "--source", "kb/exp1.md", "--force"]),
+    ).toMatchObject({ type: "release", force: true });
+    expect(parseCommand(["owner", "--key", "artifacts/exp1/pipeline.db"])).toEqual({ type: "owner", key: "artifacts/exp1/pipeline.db" });
+    // Only release knows --force: a forced claim is not a thing.
+    expect(() => parseCommand(["claim", "--agent", "agent-a", "--machine", "laptop-1", "--key", "a/b.db", "--source", "x", "--force"])).toThrow(CliError);
+    expect(() => parseCommand(["owner", "--key", "a/b.db", "--force"])).toThrow(CliError);
+    expect(() => parseCommand(["claim", "--agent", "agent-a", "--machine", "laptop-1", "--source", "kb/exp1.md"])).toThrow(CliError);
+  });
+
   it("parses every write command with its provenance", () => {
     expect(parseCommand(CHECK_IN)).toEqual({
       type: "check-in",
