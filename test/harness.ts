@@ -9,11 +9,20 @@ import { execute, type RunDeps } from "../src/run.ts";
 
 const encoder = new TextEncoder();
 
+/** One claim as the workspace API returns it. */
+export interface HarnessClaim {
+  path: string;
+  agent: string;
+  acquiredAt: string;
+}
+
 export interface Harness {
   deps: RunDeps;
   writes: Array<[string, string | Uint8Array]>;
   calls: string[];
   saved: Map<string, Uint8Array>;
+  /** Claims on record: a test can seed one to play another agent that holds a lock. */
+  claims: Map<string, HarnessClaim>;
 }
 
 export interface HarnessOptions {
@@ -25,6 +34,8 @@ export interface HarnessOptions {
   localBody?: string | Uint8Array;
   /** Objects already on the disk before the command runs. */
   stored?: Record<string, string>;
+  /** Artifact paths that hold a lock with no readable claim document. */
+  lockOnly?: string[];
 }
 
 export const HARNESS_AT = "2026-01-01T00:00:00.000Z";
@@ -54,6 +65,8 @@ export function makeHarness(options: HarnessOptions = {}): Harness {
   for (const [key, body] of Object.entries(options.stored ?? {})) storeText(key, body);
   const writes: Array<[string, string | Uint8Array]> = [];
   const calls: string[] = [];
+  const claims = new Map<string, HarnessClaim>();
+  const lockOnly = new Set(options.lockOnly ?? []);
   const saved = new Map<string, Uint8Array>();
   const store: ObjectsLike = {
     put: async (key, body) => {
@@ -91,6 +104,32 @@ export function makeHarness(options: HarnessOptions = {}): Harness {
         return [HARNESS_NOTE];
       },
       fleetStatus: async () => [{ agent: "agent-b", machine: "m2", doing: "idle", at: HARNESS_AT }],
+      // The real lock is a directory rename inside one exec; here it is a map with the same three outcomes.
+      claimArtifact: async (path, agent) => {
+        calls.push(`claim ${path} ${agent}`);
+        const owner = claims.get(path) ?? null;
+        if (owner !== null || lockOnly.has(path)) return { acquired: false, owner };
+        const claim = { path, agent, acquiredAt: HARNESS_AT };
+        claims.set(path, claim);
+        return { acquired: true, claim };
+      },
+      artifactOwner: async (path) => {
+        calls.push(`owner ${path}`);
+        return claims.get(path) ?? null;
+      },
+      releaseArtifact: async (path, agent, options = {}) => {
+        const forced = options.force === true;
+        calls.push(`release ${path} ${agent}${forced ? " force" : ""}`);
+        const owner = claims.get(path);
+        if (owner === undefined) {
+          // A lock with no readable claim stays unless force is used, as the real lock directory does.
+          if (forced) lockOnly.delete(path);
+          return forced;
+        }
+        if (owner.agent !== agent && !forced) throw new Error(`${agent} does not hold the claim on ${path}: ${owner.agent} does`);
+        claims.delete(path);
+        return true;
+      },
     },
     objects: store,
     readFile: () => {
@@ -102,7 +141,7 @@ export function makeHarness(options: HarnessOptions = {}): Harness {
     },
     now: () => new Date(HARNESS_AT),
   };
-  return { deps, writes, calls, saved };
+  return { deps, writes, calls, saved, claims };
 }
 
 /** Run one command and return its JSON line; marked text is a programming error here. */

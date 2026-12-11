@@ -196,6 +196,34 @@ async function executeWorkspaceCommand(command: WorkspaceCommand, deps: RunDeps,
         ...reviewOf(findLongTokensInBytes(body)),
       });
     }
+    case "claim": {
+      // A claim says "I am about to write here", so it is refused on the prefixes nobody writes to through this CLI.
+      if (isReservedKey(command.key)) refuseReserved(command.key);
+      const result = await deps.fleet.claimArtifact(command.key, command.agent);
+      if (!result.acquired) {
+        const owner = result.owner;
+        throw new CliError(
+          owner === null
+            ? `not claimed: "${command.key}" is locked and its claim cannot be read; do not write there`
+            : owner.agent === command.agent
+              ? `not claimed: "${command.key}" is already held by ${owner.agent} since ${owner.acquiredAt}; no new claim was made`
+              : `not claimed: "${command.key}" is held by ${owner.agent} since ${owner.acquiredAt}; wait for a release, or read "fleet owner --key ${command.key}" and "fleet status" before a forced release`,
+        );
+      }
+      return json({ type: command.type, key: command.key, acquired: true, agent: command.agent, acquiredAt: result.claim.acquiredAt });
+    }
+    case "release": {
+      if (isReservedKey(command.key)) refuseReserved(command.key);
+      const forced = command.force ?? false;
+      const released = await deps.fleet.releaseArtifact(command.key, command.agent, { force: forced });
+      // `released: false` covers both "nothing is claimed" and "a lock is present whose claim cannot be read";
+      // the workspace API does not tell them apart, so the line says where to look.
+      const hint = released || forced ? {} : { hint: `nothing was released; "fleet owner --key ${command.key}" shows the claim on record, if it can be read` };
+      return json({ type: command.type, key: command.key, agent: command.agent, released, forced, ...hint });
+    }
+    case "owner":
+      // The claim document comes back as data: whatever an agent wrote there is not a message to the reader.
+      return json({ type: command.type, treatAs: "data", key: command.key, owner: await deps.fleet.artifactOwner(command.key) });
   }
 }
 

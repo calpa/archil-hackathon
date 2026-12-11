@@ -8,6 +8,50 @@ import { CliError, isReservedKey, parseCommand } from "../src/cli.ts";
 const CHECK_IN = ["check-in", "--agent", "agent-a", "--machine", "laptop-1", "--doing", "writing docs", "--source", "kb/notes.md"];
 
 describe("parseCommand", () => {
+  it("parses a claim, a release (with or without --force), and a lookup of the owner", () => {
+    expect(parseCommand(["claim", "--agent", "agent-a", "--key", "artifacts/exp1/pipeline.db"])).toEqual({ type: "claim", agent: "agent-a", key: "artifacts/exp1/pipeline.db" });
+    expect(parseCommand(["release", "--agent", "agent-a", "--key", "artifacts/exp1/pipeline.db"])).toEqual({ type: "release", agent: "agent-a", key: "artifacts/exp1/pipeline.db" });
+    expect(parseCommand(["release", "--agent", "agent-a", "--key", "artifacts/exp1/pipeline.db", "--force"])).toEqual({
+      type: "release",
+      agent: "agent-a",
+      key: "artifacts/exp1/pipeline.db",
+      force: true,
+    });
+    expect(parseCommand(["owner", "--key", "artifacts/exp1/pipeline.db"])).toEqual({ type: "owner", key: "artifacts/exp1/pipeline.db" });
+    // A claim records who and when only: the options that describe a write are not part of it.
+    expect(() => parseCommand(["claim", "--agent", "agent-a", "--machine", "laptop-1", "--key", "a/b.db", "--source", "kb/exp1.md"])).toThrow(/does not take --machine/);
+    expect(() => parseCommand(["put", "--agent", "agent-a", "--machine", "laptop-1", "--key", "a/b.db", "--file", "b.db", "--source", "kb", "--topic", "exp1"])).toThrow(
+      /does not take --topic/,
+    );
+    expect(() => parseCommand(["claim", "--agent", "agent-a", "--key", "/leading/slash.db"])).toThrow(CliError);
+    expect(() => parseCommand(["claim", "--agent", "agent-a"])).toThrow(CliError);
+  });
+
+  it("--force is refused by every command but release, instead of being dropped", () => {
+    const every: Record<string, string[]> = {
+      "check-in": CHECK_IN,
+      handoff: ["handoff", "--agent", "agent-a", "--machine", "laptop-1", "--topic", "exp1-done", "--text", "finished", "--source", "abc1234"],
+      status: ["status"],
+      list: ["list"],
+      ls: ["ls"],
+      show: ["show", "--key", "workspace/kb-mirror/team/notes.md"],
+      mirror: ["mirror", "--agent", "agent-a", "--machine", "laptop-1", "--root", "./notes", "--prefix", "workspace/kb-mirror/team", "--source", "owner/repo"],
+      get: ["get", "--key", "workspace/kb-mirror/team/notes.md", "--out", "notes.md"],
+      put: ["put", "--agent", "agent-a", "--machine", "laptop-1", "--key", "shots/run.png", "--file", "run.png", "--source", "run 12"],
+      claim: ["claim", "--agent", "agent-a", "--key", "artifacts/exp1/pipeline.db"],
+      owner: ["owner", "--key", "artifacts/exp1/pipeline.db"],
+      "agents-list": ["agents", "list"],
+      "agents-init": ["agents", "init", "--agent", "agent-a", "--machine", "laptop-1", "--file", "agents.json"],
+      "agents-add": ["agents", "add", "--agent", "agent-a", "--machine", "laptop-1", "--add", "agent-c", "--source", "the task card"],
+    };
+    for (const [type, argv] of Object.entries(every)) {
+      // Without the flag the command parses, so the refusal below is about --force and nothing else.
+      expect(parseCommand(argv).type, type).toBe(type);
+      expect(() => parseCommand([...argv, "--force"]), type).toThrow(CliError);
+    }
+    expect(parseCommand(["release", "--agent", "agent-a", "--key", "artifacts/exp1/pipeline.db", "--force"]).type).toBe("release");
+  });
+
   it("parses every write command with its provenance", () => {
     expect(parseCommand(CHECK_IN)).toEqual({
       type: "check-in",
