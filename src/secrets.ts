@@ -93,11 +93,12 @@ export function decodeText(body: Uint8Array): string | null {
   }
 }
 
-/** Scan text-like content; binary content returns an empty list because it cannot be read as text. */
+/**
+ * Scan any content, binary included: every rule is an ASCII shape, so the bytes
+ * are read as Latin-1 and a token is found in a binary file as well.
+ */
 export function findSecretsInBytes(body: Uint8Array): SecretHit[] {
-  if (looksBinary(body)) return [];
-  const text = decodeText(body);
-  return text === null ? [] : findSecrets(text);
+  return findSecrets(new TextDecoder("latin1").decode(body));
 }
 
 /** Long runs in text-like content; binary content has none to report. */
@@ -116,4 +117,14 @@ export function describeHits(hits: readonly SecretHit[]): string {
 export function refuseSecrets(text: string, what: string): void {
   const hits = findSecrets(text);
   if (hits.length > 0) throw new CliError(`refused, nothing written: ${what}: ${describeHits(hits)}`);
+}
+
+const CONTROL = /[\x00-\x08\x0b\x0c\x0d-\x1f\x7f-\x9f]/g;
+
+/**
+ * Text read from the disk, with every control character except newline and tab
+ * shown as its escape (`\x1b`), so a file cannot drive the terminal it is printed on.
+ */
+export function escapeControl(text: string): string {
+  return text.replace(CONTROL, (char) => `\\x${char.charCodeAt(0).toString(16).padStart(2, "0")}`);
 }

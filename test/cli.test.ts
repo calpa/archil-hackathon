@@ -3,7 +3,7 @@
  * Pure logic; no Archil API is called.
  */
 import { describe, expect, it } from "vitest";
-import { CliError, isReservedKey, parseCommand, USAGE } from "../src/cli.ts";
+import { CliError, isReservedKey, parseCommand } from "../src/cli.ts";
 
 const CHECK_IN = ["check-in", "--agent", "agent-a", "--machine", "laptop-1", "--doing", "writing docs", "--source", "kb/notes.md"];
 
@@ -110,17 +110,17 @@ describe("parseCommand", () => {
     for (const argv of bad) expect(() => parseCommand(argv), argv.join(" ")).toThrow(CliError);
   });
 
-  it("prints the whole surface for a bare or unknown command", () => {
-    expect(() => parseCommand([])).toThrow(USAGE);
-    expect(() => parseCommand(["agents"])).toThrow(USAGE);
+  it("answers a bare or unknown command with one line that points at --help", () => {
+    expect(() => parseCommand([])).toThrow('expected exactly one command; run "fleet --help" for the usage');
+    expect(() => parseCommand(["agents"])).toThrow('agents takes one of: list, init, add; run "fleet --help" for the usage');
   });
 });
 
 describe("isReservedKey", () => {
   it("holds the prefixes the workspace writes through its own commands", () => {
-    for (const key of ["agents/agent-b/status.json", "memory/handoffs/x.md", "memory/shared/agents.json", "memory/locks/exp1"]) {
+    for (const key of ["agents", "memory", "agents/agent-b/status.json", "memory/handoffs/x.md", "memory/shared/agents.json", "memory/locks/exp1"]) {
       expect(isReservedKey(key), key).toBe(true);
     }
-    for (const key of ["workspace/a.md", "shots/run.png", "agents"]) expect(isReservedKey(key), key).toBe(false);
+    for (const key of ["workspace/a.md", "shots/run.png", "agents2/x", "memory-note.md"]) expect(isReservedKey(key), key).toBe(false);
   });
 });

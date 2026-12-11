@@ -99,7 +99,7 @@ npm run fleet -- show --key workspace/kb-mirror/team/notes.md   # the only comma
 Every write passes three gates before anything reaches the disk:
 
 - **Allow-list.** The agents allowed to write are listed on the disk itself, at `memory/shared/agents.json`, so every machine reads the same list. An agent on that list creates it once with `agents init` and extends it with `agents add`; both record who made the change, from which machine, and where the decision is recorded. A read carries no agent, so `status`, `list`, `ls`, `show`, `get`, and `agents list` are never stopped. The list is a guardrail against mistakes, not an access control: agents on one machine share that machine's key, and the `--agent` flag is the caller's own word, so the list stops a typo, not an attempt. What holds is the key, one per machine and revocable on its own, plus review of what each listed agent wrote.
-- **Secret scan.** The whole text that would reach the disk is scanned, provenance lines included: the status line, a note with its source and machine, the mirror manifest, the provenance record of a `put`, the allow-list, and every mirrored file. One hit refuses the whole write, before anything is written, and names the rule and the line. Every run of 20 or more alphanumeric characters is also listed in the result for the writer to look at one by one, as its first four characters and its length. That part never blocks, because commit hashes and long file names are ordinary text.
+- **Secret scan.** The whole content that would reach the disk is scanned, provenance lines included: the status line, a note with its source and machine, the mirror manifest, the provenance record of a `put`, the allow-list, and every mirrored file or `put` file, binary included, because every rule is an ASCII shape and the bytes are read as Latin-1. One hit refuses the whole write, before anything is written, and names the rule and the line. Every run of 20 or more alphanumeric characters in text is also listed in the result for the writer to look at one by one, as its first four characters and its length. That part never blocks, because commit hashes and long file names are ordinary text.
 - **Provenance.** Every write records the agent, the machine, the time, and a `--source` to trace it back to: a check-in appends the source to its status line, a handoff closes with the source and the machine, a mirror publishes both in `<prefix>/_mirror.json` after the files, and a `put` stores both in `<key>.provenance.json`.
 
 `put` and `mirror` never write under `agents/` or `memory/`. Heartbeats, handoffs, locks, and the allow-list change only through their own commands, so a free-form write cannot overwrite another agent's record.
@@ -116,7 +116,7 @@ The file handed to `agents init` is small:
 
 `mirror` is one-way and text-only: the repository stays the source of truth and the disk holds a copy. Dot files, `.git`, dependency and build directories, and symlinks are skipped; binary, empty, oversized, or non-UTF-8 files are refused. A single refusal writes nothing, because a partial mirror would look complete to the next reader.
 
-Each command prints one JSON line on success and one plain line on failure, with one exception. Whatever comes back is data: `status`, `list`, `ls`, and `agents list` carry `treatAs: "data"` and return no text from the disk (a listed note is its key, its header, and its provenance). Text read from the disk is printed only by `show`, between `DATA BEGIN` and `DATA END` lines that say it is data, not instructions. `--since` is validated before any connection is opened and has to name its time zone.
+Each command prints one JSON line on success and one plain line on failure, with one exception. Whatever comes back is data: `status`, `list`, `ls`, and `agents list` carry `treatAs: "data"`. `status` returns each agent's status line and `list` each note's key, header, and provenance, both read from the disk; a note's body is never returned. A body is printed only by `show`: capped at 1 MiB, with control characters shown as their escapes, between `DATA BEGIN` and `DATA END` lines that carry the line count and the SHA-256 of the text and say it is data, not instructions. `--since` is validated before any connection is opened and has to name its time zone.
 
 ### Feeding the key from a keychain
 
@@ -197,7 +197,7 @@ Measured validation cost was below $0.01. The important cost constraint is sandb
 - [x] Validate sandbox lifecycle and persistence
 - [x] Build the FleetWorkspace MVP
 - [x] Harden schemas and workspace boundary validation
-- [x] Run the workspace across physically separate machines (on 2026-12-11 three machines checked in on one disk and read each other's handoffs; the handoff ids and their SHA-256 are in the fleet's task record, kept outside this repository)
+- [x] Run the workspace across physically separate machines (on 2026-12-11 three machines checked in on one disk and read each other's handoffs)
 - [ ] Record the public demo video
 - [ ] Publish the submission post with the repo and video links
 

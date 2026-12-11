@@ -31,22 +31,22 @@ export async function executeAgentsCommand(command: AgentsCommand, deps: RunDeps
       const state = await readAgentsFile(deps.objects);
       if (state.state === "ok") return json({ type: command.type, treatAs: "data", present: true, file: state.file });
       return state.state === "absent"
-        ? json({ type: command.type, present: false })
-        : json({ type: command.type, present: false, reason: state.reason });
+        ? json({ type: command.type, treatAs: "data", present: false })
+        : json({ type: command.type, treatAs: "data", present: false, reason: state.reason });
     }
     case "agents-init": {
       const state = await readAgentsFile(deps.objects);
       if (state.state === "ok") throw new CliError(`the allow-list already exists with ${state.file.agents.length} agents; use "agents add"`);
       if (state.state === "malformed") throw new CliError(state.reason);
-      const raw = new TextDecoder().decode(deps.readFile(command.file));
-      refuseSecrets(raw, "the allow-list file");
-      const body = parseAgentsFileBody(raw);
+      const body = parseAgentsFileBody(new TextDecoder().decode(deps.readFile(command.file)));
       if (body === null) throw new CliError("the file is not a valid allow-list: expected version 1, source, and agents");
       if (!body.agents.includes(command.agent)) {
         throw new CliError(`the agent creating the allow-list must be on it, and "${command.agent}" is not`);
       }
       const file: AgentsFile = { ...body, updatedAt: at, by: command.agent, machine: command.machine };
-      await deps.objects.put(AGENTS_FILE_KEY, formatAgentsFile(file));
+      const text = formatAgentsFile(file);
+      refuseSecrets(text, "the allow-list");
+      await deps.objects.put(AGENTS_FILE_KEY, text);
       return json({ type: command.type, key: AGENTS_FILE_KEY, agents: file.agents });
     }
     case "agents-add": {

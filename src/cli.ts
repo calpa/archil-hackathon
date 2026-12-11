@@ -16,10 +16,11 @@ export class CliError extends Error {}
  * locks, and the allow-list each have their own command, so a free-form write
  * cannot overwrite another agent's record.
  */
-const RESERVED_PREFIXES = ["agents/", "memory/"];
+const RESERVED_PREFIXES = ["agents", "memory"];
 
+/** A key is reserved when it is one of these roots or lies under it. */
 export function isReservedKey(key: string): boolean {
-  return RESERVED_PREFIXES.some((prefix) => key.startsWith(prefix));
+  return RESERVED_PREFIXES.some((prefix) => key === prefix || key.startsWith(`${prefix}/`));
 }
 
 /** Object key or key prefix on the disk: a clean relative path, no leading or trailing slash. */
@@ -143,12 +144,12 @@ export function parseCommand(argv: readonly string[]): Command {
   let type = name;
   if (name === "agents") {
     if (sub === undefined || !AGENTS_SUBCOMMANDS.includes(sub)) {
-      throw new CliError(`agents takes one of: ${AGENTS_SUBCOMMANDS.join(", ")}\n${USAGE}`);
+      throw new CliError(`agents takes one of: ${AGENTS_SUBCOMMANDS.join(", ")}; run "fleet --help" for the usage`);
     }
     type = `agents-${sub}`;
   }
   if (!type || rest.length > 0 || (name !== "agents" && sub !== undefined)) {
-    throw new CliError(`expected exactly one command\n${USAGE}`);
+    throw new CliError(`expected exactly one command; run "fleet --help" for the usage`);
   }
   const result = commandSchema.safeParse({
     type,

@@ -7,12 +7,13 @@ import { describe, expect, it } from "vitest";
 import { AGENTS_FILE_KEY, formatAgentsFile } from "../src/agents.ts";
 import { HARNESS_AT as AT, makeHarness, runJson, writtenText } from "./harness.ts";
 
+const TOKEN = `ghp_${"a".repeat(36)}`;
 const INIT = ["agents", "init", "--agent", "agent-a", "--machine", "laptop-1", "--file", "agents.json"];
 const ADD = ["agents", "add", "--agent", "agent-a", "--machine", "laptop-1", "--add", "agent-c", "--source", "rules doc v2"];
 const CHECK_IN = ["check-in", "--agent", "agent-a", "--machine", "laptop-1", "--doing", "writing docs", "--source", "kb/notes.md"];
 
 /** What a person hands to `agents init`: the list and where the decision is recorded. */
-const body = (agents: string[]): string => `${JSON.stringify({ version: 1, source: "rules doc", agents }, null, 2)}\n`;
+const body = (agents: string[], source = "rules doc"): string => `${JSON.stringify({ version: 1, source, agents }, null, 2)}\n`;
 
 describe("without an allow-list", () => {
   it("every write stops before touching the disk, and the message says how to bootstrap", async () => {
@@ -21,11 +22,11 @@ describe("without an allow-list", () => {
       'there is no allow-list at memory/shared/agents.json; an agent creates it once with "agents init"',
     );
     expect(harness.writes).toEqual([]);
-    expect(harness.calls.filter((call) => !call.startsWith("list "))).toEqual([]);
+    expect(harness.calls.filter((call) => !call.startsWith("list ") && call !== "get memory/shared/agents.json")).toEqual([]);
   });
 
-  it("agents list reports that it is absent", async () => {
-    expect(await runJson(["agents", "list"], makeHarness({ agents: null }))).toEqual({ type: "agents-list", present: false });
+  it("agents list reports that it is absent, marked as data", async () => {
+    expect(await runJson(["agents", "list"], makeHarness({ agents: null }))).toEqual({ type: "agents-list", treatAs: "data", present: false });
   });
 
   it("agents init stores the list once, stamped with its writer", async () => {
@@ -53,9 +54,17 @@ describe("without an allow-list", () => {
     expect(harness.writes).toEqual([]);
   });
 
-  it("agents init refuses a file that carries a secret", async () => {
-    const harness = makeHarness({ agents: null, localBody: `${body(["agent-a"])}token ghp_${"a".repeat(36)}\n` });
-    await expect(runJson(INIT, harness)).rejects.toThrow('the allow-list file: secret rule "github-token" on line 8');
+  it("agents init refuses a token in the source field of an otherwise valid file", async () => {
+    const harness = makeHarness({ agents: null, localBody: body(["agent-a"], `see ${TOKEN}`) });
+    await expect(runJson(INIT, harness)).rejects.toThrow('the allow-list: secret rule "github-token" on line 3');
+    expect(harness.writes).toEqual([]);
+  });
+
+  it("agents init refuses a token-shaped machine name, which the file itself never carries", async () => {
+    const harness = makeHarness({ agents: null, localBody: body(["agent-a"]) });
+    await expect(runJson(["agents", "init", "--agent", "agent-a", "--machine", TOKEN, "--file", "agents.json"], harness)).rejects.toThrow(
+      'the allow-list: secret rule "github-token"',
+    );
     expect(harness.writes).toEqual([]);
   });
 });
@@ -91,7 +100,7 @@ describe("with an allow-list", () => {
 
   it("a listed agent cannot smuggle a secret in through the source", async () => {
     const harness = makeHarness();
-    await expect(runJson([...ADD.slice(0, -1), `see ghp_${"a".repeat(36)}`], harness)).rejects.toThrow('the allow-list: secret rule "github-token"');
+    await expect(runJson([...ADD.slice(0, -1), `see ${TOKEN}`], harness)).rejects.toThrow('the allow-list: secret rule "github-token"');
     expect(harness.writes).toEqual([]);
   });
 
@@ -109,11 +118,17 @@ describe("with an allow-list", () => {
     expect(harness.writes).toEqual([]);
   });
 
-  it("a malformed list stops every write, including init and add", async () => {
+  it("a malformed list stops every write, and agents list says so, marked as data", async () => {
     for (const argv of [CHECK_IN, INIT, ADD]) {
       const harness = makeHarness({ raw: "{not json", localBody: body(["agent-a", "agent-b"]) });
       await expect(runJson(argv, harness), argv.join(" ")).rejects.toThrow("exists but is not a valid file");
       expect(harness.writes).toEqual([]);
     }
+    expect(await runJson(["agents", "list"], makeHarness({ raw: "{not json" }))).toMatchObject({
+      type: "agents-list",
+      treatAs: "data",
+      present: false,
+      reason: "the allow-list at memory/shared/agents.json exists but is not a valid file",
+    });
   });
 });

@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   decodeText,
   describeHits,
+  escapeControl,
   findLongTokens,
   findLongTokensInBytes,
   findSecrets,
@@ -79,10 +80,11 @@ describe("byte helpers", () => {
     expect(decodeText(new Uint8Array([0xff, 0xfe]))).toBeNull();
   });
 
-  it("does not scan binary content as text", () => {
-    const binary = new Uint8Array([0, ...encoder.encode(`ghp_${"a".repeat(36)}`)]);
-    expect(findSecretsInBytes(binary)).toEqual([]);
+  it("finds a token in binary content too: every rule is an ASCII shape", () => {
+    const binary = new Uint8Array([0x89, 0x00, ...encoder.encode(`ghp_${"a".repeat(36)}`), 0x00]);
+    expect(findSecretsInBytes(binary)).toHaveLength(1);
     expect(findSecretsInBytes(encoder.encode(`ghp_${"a".repeat(36)}`))).toHaveLength(1);
+    expect(findSecretsInBytes(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00]))).toEqual([]);
   });
 });
 
@@ -100,5 +102,12 @@ describe("findLongTokens", () => {
   it("finds nothing in ordinary prose or in binary content", () => {
     expect(findLongTokens("the pipeline finished and the notes are in the folder")).toEqual([]);
     expect(findLongTokensInBytes(new Uint8Array([0, ...encoder.encode("x".repeat(40))]))).toEqual([]);
+  });
+});
+
+describe("escapeControl", () => {
+  it("shows every control character except newline and tab as its escape, and leaves the rest alone", () => {
+    expect(escapeControl("a\x1b[2Jb\x07c\x7fd\u009be\tf\rg\n")).toBe("a\\x1b[2Jb\\x07c\\x7fd\\x9be\tf\\x0dg\n");
+    expect(escapeControl("plain 繁體中文 text, 100%\n")).toBe("plain 繁體中文 text, 100%\n");
   });
 });

@@ -97,6 +97,14 @@ describe("handoff", () => {
     expect(fleetCalls(harness)).toEqual([`handoff agent-a exp1: from a file${FOOTER}`]);
   });
 
+  it("refuses a --file that is not text", async () => {
+    const harness = makeHarness({ localBody: new Uint8Array([0x66, 0x00, 0x6f]) });
+    await expect(
+      runJson([...HANDOFF_HEAD.slice(0, -1), "exp1", "--file", "notes.md", "--source", "abc1234"], harness),
+    ).rejects.toThrow("is not a text file");
+    expectNothingWritten(harness);
+  });
+
   it("refuses a secret in the note or in its source, and writes nothing", async () => {
     for (const argv of [
       [...HANDOFF_HEAD, "--text", `use ${TOKEN}`, "--source", "abc1234"],
@@ -157,13 +165,23 @@ describe("mirror", () => {
 
   it("refuses a prefix the workspace holds itself", async () => {
     writeTree();
-    for (const prefix of ["agents/team", "memory/shared/team", "memory/handoffs"]) {
+    for (const prefix of ["agents", "memory", "agents/team", "memory/shared/team", "memory/handoffs"]) {
       const harness = makeHarness();
       await expect(runJson([...mirrorArgs().slice(0, -4), "--prefix", prefix, "--source", "owner/repo"], harness), prefix).rejects.toThrow(
         "is held by the workspace itself",
       );
       expectNothingWritten(harness);
     }
+  });
+
+  it("cannot mirror a local tree onto the allow-list", async () => {
+    mkdirSync(path.join(dir, "shared"));
+    writeFileSync(path.join(dir, "shared", "agents.json"), '{"version": 1, "source": "x", "agents": ["agent-a"]}\n');
+    const harness = makeHarness();
+    await expect(
+      runJson([...mirrorArgs().slice(0, -4), "--prefix", "memory", "--source", "owner/repo"], harness),
+    ).rejects.toThrow("is held by the workspace itself");
+    expectNothingWritten(harness);
   });
 
   it("writes nothing at all when one file is refused", async () => {
@@ -201,13 +219,16 @@ describe("put and get", () => {
     }
   });
 
-  it("refuses a secret in the file or in its source, but accepts a binary file", async () => {
+  it("refuses a secret in the file, binary or text, or in its source, but accepts a clean binary file", async () => {
     const refused = makeHarness({ localBody: `ghp_${"a".repeat(36)}\n` });
     await expect(runJson(PUT, refused)).rejects.toThrow("the file: secret rule");
     expectNothingWritten(refused);
     const inSource = makeHarness();
     await expect(runJson([...PUT.slice(0, -1), `see ${TOKEN}`], inSource)).rejects.toThrow("the provenance record: secret rule");
     expectNothingWritten(inSource);
+    const binaryWithToken = makeHarness({ localBody: new Uint8Array([0x89, 0x00, ...encoder.encode(TOKEN), 0x00]) });
+    await expect(runJson(PUT, binaryWithToken)).rejects.toThrow("the file: secret rule");
+    expectNothingWritten(binaryWithToken);
     const binary = makeHarness({ localBody: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00]) });
     await expect(runJson(PUT, binary)).resolves.toMatchObject({ type: "put", bytes: 5, reviewTotal: 0 });
     expect(binary.writes[0]?.[1]).toEqual(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00]));
