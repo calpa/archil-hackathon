@@ -172,8 +172,18 @@ SQLite-class artifacts must never have two concurrent writers: file locks are un
    ```
    The rename either moves the fully populated lock into place or fails because the path exists — observers never see a half-written lock, a failed write only ever removes the claimant's own candidate, and the `[ ! -e ]` pre-check refuses to replace even an empty in-flight lock directory. The publish uses python3 `os.rename` rather than `mv -T` because `-T` is a GNU coreutils extension that does not exist on macOS, while `os.rename` is the rename(2) syscall on every POSIX platform. Contention (HELD) is reported only when a lock actually exists afterwards; anything else throws so the caller can retry.
 2. The claim is recorded as a small JSON document inside the lock directory, plus a plain-text owner file so ownership checks never depend on JSON formatting.
-3. Writers hand off or call `releaseArtifact` when done. Only the recorded owner may release: release is a compare-and-delete that renames the lock aside inside one exec, re-verifies ownership after the rename, and restores it when verification fails.
+3. Writers hand off or call `releaseArtifact` when done. Only the recorded owner may release: release is a compare-and-delete that renames the lock aside inside one exec, re-verifies ownership after the rename, and restores it when verification fails. Releasing an artifact owned by someone else throws — a silent refusal would hide protocol bugs — while releasing when no lock exists returns false.
 4. Dead owners: heartbeat freshness is classified by `classifyAgent`/`fleetHealth` (pure functions in `src/concurrency.ts`), and `isClaimBreakable` decides when a claim may be force-broken — never for live or stale owners, never for brand-new claims. One honest hazard, tracked in the issues: an owner with **no heartbeat record at all** (including a corrupt heartbeat file skipped at read time) is treated as dead, so once the minimum claim age passes its lock can be broken — this is the entry point for force races and the reason fencing tokens are on the roadmap.
+
+Fleet timing defaults (agreed 2026-12-11; every value can still be overridden by the caller):
+
+| Knob | Default | Meaning |
+| --- | --- | --- |
+| heartbeat while holding a lock | every 60 s | how often an owner calls `checkIn` |
+| `staleAfterMs` | 180 s (3 missed heartbeats) | owner reads as stale; claims not breakable |
+| `deadAfterMs` | 600 s (10 missed heartbeats) | owner reads as dead; claims may be broken |
+| `minAgeMs` | 600 s | a claim younger than this is never broken |
+| sandbox lifetime | 15 min | `withSandbox` default `ttlSeconds`, hard-capped at 1 h |
 
 Clock discipline: heartbeats and handoffs are stamped with the writer's clock and judged with the reader's. Fleet machines are expected to be NTP-synced; `classifyAgent` accepts a `skewToleranceMs` that absorbs residual skew so a live agent on a slightly fast clock never reads as dead.
 
@@ -181,7 +191,7 @@ The end-to-end demo exercises this protocol: agent-b's concurrent claim while ag
 
 ## Sandbox cost discipline
 
-The platform natively supports `maxTtlSeconds`, `idleTtlSeconds`, and `onTimeout` at sandbox creation time. `src/sandbox.ts` wraps this in a strict contract: **no code path may create a sandbox without a hard lifetime** (missing TTL is a type error; an invalid one fails zod validation before anything is created), and `withSandbox` stops the sandbox in a `finally` block even when the work throws. Lifetimes are capped at one hour.
+The platform natively supports `maxTtlSeconds`, `idleTtlSeconds`, and `onTimeout` at sandbox creation time. `src/sandbox.ts` wraps this in a strict contract: **every sandbox gets a hard lifetime** — `ttlSeconds` defaults to the fleet-agreed 15 minutes, an out-of-range value fails zod validation before anything is created — and `withSandbox` stops the sandbox in a `finally` block even when the work throws. Lifetimes are capped at one hour.
 
 ## Quality gates
 

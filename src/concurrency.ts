@@ -40,6 +40,19 @@ export function claimObjectKey(path: string): string {
   return `memory/locks/${lockNameForPath(path)}/claim.json`;
 }
 
+/**
+ * Fleet-agreed timing defaults (decided 2026-12-11, documented in README):
+ * an agent holding a lock checks in every HEARTBEAT_INTERVAL_MS; missing
+ * HEARTBEAT_INTERVAL_MS x 3 heartbeats reads as stale, x 10 as dead; a claim
+ * younger than DEFAULT_MIN_CLAIM_AGE_MS is never broken, however dead its
+ * owner looks. Callers may still override every value — these are defaults,
+ * not constants of the protocol.
+ */
+export const HEARTBEAT_INTERVAL_MS = 60_000;
+export const DEFAULT_STALE_AFTER_MS = 180_000;
+export const DEFAULT_DEAD_AFTER_MS = 600_000;
+export const DEFAULT_MIN_CLAIM_AGE_MS = 600_000;
+
 export type AgentHealth = "live" | "stale" | "dead";
 
 export interface ClassifiedAgent {
@@ -64,8 +77,8 @@ export interface ClassifiedAgent {
 export function classifyAgent(
   status: AgentStatus,
   now: Date,
-  staleAfterMs: number,
-  deadAfterMs: number,
+  staleAfterMs: number = DEFAULT_STALE_AFTER_MS,
+  deadAfterMs: number = DEFAULT_DEAD_AFTER_MS,
   skewToleranceMs = 0,
 ): ClassifiedAgent {
   const silentMs = Math.max(0, now.getTime() - Date.parse(status.at) - skewToleranceMs);
@@ -77,8 +90,8 @@ export function classifyAgent(
 export function fleetHealth(
   statuses: AgentStatus[],
   now: Date,
-  staleAfterMs: number,
-  deadAfterMs: number,
+  staleAfterMs: number = DEFAULT_STALE_AFTER_MS,
+  deadAfterMs: number = DEFAULT_DEAD_AFTER_MS,
   skewToleranceMs = 0,
 ): ClassifiedAgent[] {
   return statuses.map((status) => classifyAgent(status, now, staleAfterMs, deadAfterMs, skewToleranceMs));
@@ -112,7 +125,7 @@ export function isClaimBreakable(
   claim: ArtifactClaim,
   ownerHealth: AgentHealth | null,
   now: Date,
-  minAgeMs: number,
+  minAgeMs: number = DEFAULT_MIN_CLAIM_AGE_MS,
 ): boolean {
   const ownerGone = ownerHealth === null || ownerHealth === "dead";
   const claimAgeMs = now.getTime() - Date.parse(claim.acquiredAt);
