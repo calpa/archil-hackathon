@@ -58,7 +58,7 @@ export async function execute(command: Command, deps: RunDeps): Promise<Record<s
       const key = await deps.fleet.writeHandoff(
         command.agent,
         command.topic,
-        `${content.trimEnd()}\n\n---\nsource: ${command.source}\n`,
+        `${content.trimEnd()}\n\n---\nsource: ${command.source}\nmachine: ${command.machine}\n`,
       );
       return { type: command.type, key, at };
     }

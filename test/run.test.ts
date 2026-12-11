@@ -90,10 +90,10 @@ describe("handoff", () => {
   it("appends the source to the note and returns the object key", async () => {
     const { deps, calls } = makeDeps();
     const result = await execute(
-      parseCommand(["handoff", "--agent", "agent-a", "--topic", "exp1-done", "--text", "finished  \n", "--source", "abc1234"]),
+      parseCommand(["handoff", "--agent", "agent-a", "--machine", "laptop-1", "--topic", "exp1-done", "--text", "finished  \n", "--source", "abc1234"]),
       deps,
     );
-    expect(calls).toEqual(["handoff agent-a exp1-done: finished\n\n---\nsource: abc1234\n"]);
+    expect(calls).toEqual(["handoff agent-a exp1-done: finished\n\n---\nsource: abc1234\nmachine: laptop-1\n"]);
     expect(result).toMatchObject({ type: "handoff", key: "memory/handoffs/2026-01-01T00-00-00-000Z_agent-a_exp1-done.abc123.md" });
   });
 
@@ -101,7 +101,7 @@ describe("handoff", () => {
     const { deps, calls } = makeDeps();
     await expect(
       execute(
-        parseCommand(["handoff", "--agent", "agent-a", "--topic", "oops", "--text", `use ghp_${"a".repeat(36)}`, "--source", "abc1234"]),
+        parseCommand(["handoff", "--agent", "agent-a", "--machine", "laptop-1", "--topic", "oops", "--text", `use ghp_${"a".repeat(36)}`, "--source", "abc1234"]),
         deps,
       ),
     ).rejects.toThrow('secret rule "github-token" on line 1');
@@ -110,8 +110,11 @@ describe("handoff", () => {
 
   it("reads the note from a file when --file is given", async () => {
     const { deps, calls } = makeDeps(["agent-a"], "from a file\n");
-    await execute(parseCommand(["handoff", "--agent", "agent-a", "--topic", "exp1", "--file", "notes.md", "--source", "abc1234"]), deps);
-    expect(calls).toEqual(["handoff agent-a exp1: from a file\n\n---\nsource: abc1234\n"]);
+    await execute(
+      parseCommand(["handoff", "--agent", "agent-a", "--machine", "laptop-1", "--topic", "exp1", "--file", "notes.md", "--source", "abc1234"]),
+      deps,
+    );
+    expect(calls).toEqual(["handoff agent-a exp1: from a file\n\n---\nsource: abc1234\nmachine: laptop-1\n"]);
   });
 });
 

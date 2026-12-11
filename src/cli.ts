@@ -48,6 +48,7 @@ export const commandSchema = z.discriminatedUnion("type", [
       type: z.literal("handoff"),
       agent: agentIdSchema,
       topic: topicSchema,
+      machine: machineSchema,
       content: contentSchema.optional(),
       file: z.string().min(1).optional(),
       source: sourceSchema,
@@ -95,7 +96,7 @@ export const USAGE = `fleet <command> [options]
 
   check-in  --agent <id> --machine <name> --doing <text> --source <where>
   status
-  handoff   --agent <id> --topic <kebab-case> (--file <path> | --text <text>) --source <where>
+  handoff   --agent <id> --machine <name> --topic <kebab-case> (--file <path> | --text <text>) --source <where>
   list      [--since <iso>]
   mirror    --agent <id> --machine <name> --root <dir> --prefix <key prefix> --source <where> [--commit <sha>]
   get       --key <object key> --out <file>

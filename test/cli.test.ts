@@ -17,8 +17,8 @@ describe("parseCommand", () => {
       source: "kb/notes.md",
     });
     expect(
-      parseCommand(["handoff", "--agent", "agent-a", "--topic", "exp1-done", "--text", "finished", "--source", "abc1234"]),
-    ).toEqual({ type: "handoff", agent: "agent-a", topic: "exp1-done", content: "finished", source: "abc1234" });
+      parseCommand(["handoff", "--agent", "agent-a", "--machine", "laptop-1", "--topic", "exp1-done", "--text", "finished", "--source", "abc1234"]),
+    ).toEqual({ type: "handoff", agent: "agent-a", machine: "laptop-1", topic: "exp1-done", content: "finished", source: "abc1234" });
     expect(
       parseCommand([
         "mirror",
@@ -57,13 +57,13 @@ describe("parseCommand", () => {
   });
 
   it("takes a handoff from a file or from text, never both and never neither", () => {
-    const fromFile = parseCommand(["handoff", "--agent", "agent-a", "--topic", "exp1", "--file", "notes.md", "--source", "abc1234"]);
+    const fromFile = parseCommand(["handoff", "--agent", "agent-a", "--machine", "laptop-1", "--topic", "exp1", "--file", "notes.md", "--source", "abc1234"]);
     expect(fromFile).toMatchObject({ type: "handoff", file: "notes.md" });
-    expect(() => parseCommand(["handoff", "--agent", "agent-a", "--topic", "exp1", "--source", "abc1234"])).toThrow(
+    expect(() => parseCommand(["handoff", "--agent", "agent-a", "--machine", "laptop-1", "--topic", "exp1", "--source", "abc1234"])).toThrow(
       "handoff takes exactly one of --text or --file",
     );
     expect(() =>
-      parseCommand(["handoff", "--agent", "agent-a", "--topic", "exp1", "--text", "x", "--file", "notes.md", "--source", "abc1234"]),
+      parseCommand(["handoff", "--agent", "agent-a", "--machine", "laptop-1", "--topic", "exp1", "--text", "x", "--file", "notes.md", "--source", "abc1234"]),
     ).toThrow("handoff takes exactly one of --text or --file");
   });
 
@@ -79,6 +79,7 @@ describe("parseCommand", () => {
       ["mirror", "--agent", "agent-a", "--machine", "m", "--root", ".", "--prefix", "kb", "--source", "abc", "--commit", "not-a-sha"],
       ["handoff", "--agent", "Agent-A", "--topic", "exp1", "--text", "x", "--source", "abc"],
       ["handoff", "--agent", "agent-a", "--topic", "Exp_1", "--text", "x", "--source", "abc"],
+      ["handoff", "--agent", "agent-a", "--topic", "exp1", "--text", "x", "--source", "abc"],
       ["check-in", "--agent", "agent-a", "--machine", "m", "--doing", "x"],
     ];
     for (const argv of bad) {

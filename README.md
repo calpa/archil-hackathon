@@ -88,7 +88,7 @@ export FLEET_AGENTS=agent-a,agent-b        # the only agent ids allowed to write
 npm run fleet -- status
 npm run fleet -- list --since 2026-12-10T22:00:00
 npm run fleet -- check-in --agent agent-a --machine laptop-1 --doing "pipeline" --source "owner/repo@abc1234"
-npm run fleet -- handoff --agent agent-a --topic exp1-done --file notes.md --source "owner/repo@abc1234"
+npm run fleet -- handoff --agent agent-a --machine laptop-1 --topic exp1-done --file notes.md --source "owner/repo@abc1234"
 npm run fleet -- mirror --agent agent-a --machine laptop-1 --root ./notes --prefix kb/github-mirror/team --source "owner/repo" --commit abc1234
 npm run fleet -- put --agent agent-a --machine laptop-1 --key shots/run.png --file run.png --source "run 12"
 npm run fleet -- get --key kb/github-mirror/team/notes.md --out notes.md
@@ -98,7 +98,7 @@ Every write passes three gates before anything reaches the disk:
 
 - **Allow-list.** Only an agent id listed in `FLEET_AGENTS` may write; the list lives in the environment, never in the repository. A read carries no agent, so `status`, `list`, and `get` are never stopped.
 - **Secret scan.** Handoff text, mirrored files, and text put on the disk are scanned for credential shapes (private key blocks, vendor tokens, assigned secrets). One hit refuses the whole write and names the rule and the line.
-- **Provenance.** Every write records the agent, the machine, the time, and a `--source` to trace it back to: a check-in appends it to its status line, a handoff closes with it, a mirror publishes it in `<prefix>/_mirror.json` after the files, and a `put` stores it in `<key>.provenance.json`.
+- **Provenance.** Every write records the agent, the machine, the time, and a `--source` to trace it back to: a check-in appends the source to its status line, a handoff closes with the source and the machine, a mirror publishes both in `<prefix>/_mirror.json` after the files, and a `put` stores both in `<key>.provenance.json`.
 
 `mirror` is one-way and text-only: the repository stays the source of truth and the disk holds a copy. Dot files, `.git`, dependency and build directories, and symlinks are skipped; binary, empty, oversized, or non-UTF-8 files are refused. A single refusal writes nothing, because a partial mirror would look complete to the next reader.
 
