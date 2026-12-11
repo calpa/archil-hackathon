@@ -323,9 +323,10 @@ export class FleetWorkspace {
    * check fleet health first (see `classifyAgent`/`isClaimBreakable` in
    * concurrency.ts) and pass `force: true`.
    *
-   * @returns true when the lock was removed. Non-force returns false when the lock is not
-   *        held by you (or does not exist); force is idempotent cleanup and returns true whenever
-   *        the path is clear afterwards, including when there was nothing to remove.
+   * @returns true when the lock was removed. Non-force returns false when there is no lock
+   *        to remove, and throws when another agent holds the lock. Force is idempotent cleanup
+   *        and returns true whenever the path is clear afterwards, including when there was
+   *        nothing to remove.
    */
   async releaseArtifact(path: string, agent: string, options: { force?: boolean } = {}): Promise<boolean> {
     const safePath = artifactPathSchema.parse(path);
