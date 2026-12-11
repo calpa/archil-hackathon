@@ -8,11 +8,11 @@ import { CliError } from "../src/cli.ts";
 import { HARNESS_AT, makeHarness, runJson, type Harness } from "./harness.ts";
 
 const KEY = "artifacts/exp1/pipeline.db";
-const CLAIM = ["claim", "--agent", "agent-a", "--machine", "laptop-1", "--key", KEY, "--source", "kb/exp1.md"];
-const release = (agent: string, ...extra: string[]): string[] => ["release", "--agent", agent, "--machine", "laptop-1", "--key", KEY, "--source", "kb/exp1.md", ...extra];
-const claimOn = (key: string, agent = "agent-a"): string[] => ["claim", "--agent", agent, "--machine", "laptop-1", "--key", key, "--source", "kb/exp1.md"];
-const releaseOn = (key: string, agent = "agent-a"): string[] => ["release", "--agent", agent, "--machine", "laptop-1", "--key", key, "--source", "kb/exp1.md"];
+const claimOn = (key: string, agent = "agent-a"): string[] => ["claim", "--agent", agent, "--key", key];
+const releaseOn = (key: string, agent = "agent-a"): string[] => ["release", "--agent", agent, "--key", key];
 const owner = (key = KEY): string[] => ["owner", "--key", key];
+const CLAIM = claimOn(KEY);
+const LOCKED_LINE = `not claimed: "${KEY}" is locked and its claim cannot be read; do not write there`;
 
 /** Run a command that must be refused and return the line it failed with. */
 async function refusal(argv: readonly string[], harness: Harness): Promise<string> {
@@ -37,20 +37,28 @@ describe("claim", () => {
     });
   });
 
-  it("does not take an artifact another agent holds, and says who holds it since when", async () => {
+  it("does not take an artifact another agent holds, and says who holds it since when and what to read next", async () => {
     const harness = makeHarness();
     await runJson(CLAIM, harness);
     const line = await refusal(claimOn(KEY, "agent-b"), harness);
-    expect(line).toBe(`not claimed: "${KEY}" is held by agent-a since ${HARNESS_AT}; wait for a release, or check "fleet status" before a forced release`);
+    expect(line).toBe(
+      `not claimed: "${KEY}" is held by agent-a since ${HARNESS_AT}; wait for a release, or read "fleet owner --key ${KEY}" and "fleet status" before a forced release`,
+    );
     expect(harness.claims.get(KEY)?.agent).toBe("agent-a");
+  });
+
+  it("tells an agent that already holds the artifact so, instead of telling it to wait", async () => {
+    const harness = makeHarness();
+    await runJson(CLAIM, harness);
+    expect(await refusal(CLAIM, harness)).toBe(`not claimed: "${KEY}" is already held by agent-a since ${HARNESS_AT}; no new claim was made`);
+    expect(harness.claims.size).toBe(1);
   });
 
   it("reports a lock whose claim cannot be read as held, not as free", async () => {
     const harness = makeHarness({ lockOnly: [KEY] });
     expect((await runJson(owner(), harness)).owner).toBeNull();
-    const line = await refusal(CLAIM, harness);
-    expect(line).toBe(`not claimed: "${KEY}" is locked and its claim cannot be read; do not write there`);
-    expect(harness.calls).not.toContain(`release ${KEY} agent-a`);
+    expect(await refusal(CLAIM, harness)).toBe(LOCKED_LINE);
+    expect(harness.claims.size).toBe(0);
   });
 
   it("refuses the prefixes the workspace keeps for itself, and claims nothing", async () => {
@@ -63,10 +71,10 @@ describe("claim", () => {
     }
   });
 
-  it("an agent not on the allow-list cannot claim, release, or hold anything", async () => {
+  it("an agent not on the allow-list cannot claim or release", async () => {
     const harness = makeHarness({ agents: ["agent-b"] });
     expect(await refusal(CLAIM, harness)).not.toBe("");
-    expect(await refusal(release("agent-a"), harness)).not.toBe("");
+    expect(await refusal(releaseOn(KEY), harness)).not.toBe("");
     expect(harness.calls.filter((call) => call.startsWith("claim ") || call.startsWith("release "))).toEqual([]);
   });
 });
@@ -75,26 +83,41 @@ describe("release", () => {
   it("releases the claim of the agent that holds it, and the artifact is free after", async () => {
     const harness = makeHarness();
     await runJson(CLAIM, harness);
-    expect(await runJson(release("agent-a"), harness)).toEqual({ type: "release", key: KEY, agent: "agent-a", released: true, forced: false });
+    expect(await runJson(releaseOn(KEY), harness)).toEqual({ type: "release", key: KEY, agent: "agent-a", released: true, forced: false });
     expect((await runJson(owner(), harness)).owner).toBeNull();
   });
 
-  it("does not release another agent's claim, however it is asked", async () => {
+  it("does not release another agent's claim, and the claim is still there", async () => {
     const harness = makeHarness();
     await runJson(CLAIM, harness);
-    expect(await refusal(release("agent-b"), harness)).toContain("does not hold the claim");
+    expect(await refusal(releaseOn(KEY, "agent-b"), harness)).toContain("does not hold the claim");
     expect(harness.claims.get(KEY)?.agent).toBe("agent-a");
   });
 
-  it("says released false when there was no claim to remove", async () => {
+  it("says released false, and where to look, when there was no claim to remove", async () => {
     const harness = makeHarness();
-    expect(await runJson(release("agent-a"), harness)).toEqual({ type: "release", key: KEY, agent: "agent-a", released: false, forced: false });
+    expect(await runJson(releaseOn(KEY), harness)).toEqual({
+      type: "release",
+      key: KEY,
+      agent: "agent-a",
+      released: false,
+      forced: false,
+      hint: `nothing was released; "fleet owner --key ${KEY}" shows the claim on record, if it can be read`,
+    });
   });
 
-  it("--force clears whichever claim is there, and is content with none", async () => {
+  it("leaves a lock whose claim cannot be read in place without --force, and says so", async () => {
     const harness = makeHarness({ lockOnly: [KEY] });
-    expect(await runJson(release("agent-a", "--force"), harness)).toEqual({ type: "release", key: KEY, agent: "agent-a", released: true, forced: true });
-    expect(await runJson(release("agent-a", "--force"), harness)).toMatchObject({ released: true, forced: true });
+    expect(await runJson(releaseOn(KEY), harness)).toMatchObject({ released: false, forced: false });
+    expect(await refusal(CLAIM, harness)).toBe(LOCKED_LINE);
+  });
+
+  it("--force clears whichever lock is there, and is content with none", async () => {
+    const harness = makeHarness({ lockOnly: [KEY] });
+    expect(await runJson([...releaseOn(KEY), "--force"], harness)).toEqual({ type: "release", key: KEY, agent: "agent-a", released: true, forced: true });
+    expect(await runJson([...releaseOn(KEY), "--force"], harness)).toEqual({ type: "release", key: KEY, agent: "agent-a", released: true, forced: true });
     expect((await runJson(CLAIM, harness)).acquired).toBe(true);
+    expect(await runJson([...releaseOn(KEY, "agent-b"), "--force"], harness)).toMatchObject({ released: true, forced: true });
+    expect((await runJson(owner(), harness)).owner).toBeNull();
   });
 });

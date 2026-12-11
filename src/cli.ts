@@ -82,9 +82,9 @@ export const commandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("agents-list") }),
   z.object({ type: z.literal("agents-init"), agent: agentIdSchema, machine: machineSchema, file: pathSchema }),
   z.object({ type: z.literal("agents-add"), agent: agentIdSchema, machine: machineSchema, add: agentIdSchema, source: sourceSchema }),
-  // `force` is spelled out as "must be absent" on every command but release, so a stray --force fails to parse instead of being ignored.
-  z.object({ type: z.literal("claim"), agent: agentIdSchema, machine: machineSchema, key: keySchema, source: sourceSchema, force: z.undefined() }),
-  z.object({ type: z.literal("release"), agent: agentIdSchema, machine: machineSchema, key: keySchema, source: sourceSchema, force: z.boolean().optional() }),
+  // A claim records who holds an artifact and since when: no machine and no source go into it, so none are asked for.
+  z.object({ type: z.literal("claim"), agent: agentIdSchema, key: keySchema, force: z.undefined() }),
+  z.object({ type: z.literal("release"), agent: agentIdSchema, key: keySchema, force: z.boolean().optional() }),
   z.object({ type: z.literal("owner"), key: keySchema, force: z.undefined() }),
 ]);
 export type Command = z.infer<typeof commandSchema>;
@@ -108,6 +108,30 @@ const OPTIONS = {
   force: { type: "boolean" },
 } as const;
 
+/**
+ * The options each command reads. parseArgs knows every option for every
+ * command, so a flag that belongs to another command would otherwise be
+ * dropped silently; it is refused instead, and a command added later without
+ * an entry here refuses everything.
+ */
+const OPTIONS_OF: Record<string, readonly string[]> = {
+  "check-in": ["agent", "machine", "doing", "source"],
+  handoff: ["agent", "machine", "topic", "text", "file", "source"],
+  status: [],
+  list: ["since"],
+  ls: ["prefix", "recursive"],
+  show: ["key"],
+  mirror: ["agent", "machine", "root", "prefix", "commit", "source"],
+  get: ["key", "out"],
+  put: ["agent", "machine", "key", "file", "source"],
+  claim: ["agent", "key"],
+  release: ["agent", "key", "force"],
+  owner: ["key"],
+  "agents-list": [],
+  "agents-init": ["agent", "machine", "file"],
+  "agents-add": ["agent", "machine", "add", "source"],
+};
+
 export const USAGE = `fleet <command> [options]
 
   check-in  --agent <id> --machine <name> --doing <text> --source <where>
@@ -119,8 +143,8 @@ export const USAGE = `fleet <command> [options]
   mirror    --agent <id> --machine <name> --root <dir> --prefix <key prefix> --source <where> [--commit <sha>]
   get       --key <object key> --out <file>
   put       --agent <id> --machine <name> --key <object key> --file <path> --source <where>
-  claim     --agent <id> --machine <name> --key <artifact path> --source <where>
-  release   --agent <id> --machine <name> --key <artifact path> --source <where> [--force]
+  claim     --agent <id> --key <artifact path>
+  release   --agent <id> --key <artifact path> [--force]
   owner     --key <artifact path>
   agents    list
             init --agent <id> --machine <name> --file <path>
@@ -158,6 +182,12 @@ export function parseCommand(argv: readonly string[]): Command {
   }
   if (!type || rest.length > 0 || (name !== "agents" && sub !== undefined)) {
     throw new CliError(`expected exactly one command; run "fleet --help" for the usage`);
+  }
+  // A flag that belongs to another command is a mistake: say so instead of dropping it.
+  const reads = OPTIONS_OF[type] ?? [];
+  const stray = Object.keys(OPTIONS).find((option) => values[option] !== undefined && !reads.includes(option));
+  if (stray !== undefined) {
+    throw new CliError(`${type} does not take --${stray}; run "fleet --help" for the usage`);
   }
   const result = commandSchema.safeParse({
     type,

@@ -121,10 +121,14 @@ export function makeHarness(options: HarnessOptions = {}): Harness {
         const forced = options.force === true;
         calls.push(`release ${path} ${agent}${forced ? " force" : ""}`);
         const owner = claims.get(path);
-        if (owner !== undefined && owner.agent !== agent && !forced) throw new Error(`${agent} does not hold the claim on ${path}: ${owner.agent} does`);
+        if (owner === undefined) {
+          // A lock with no readable claim stays unless force is used, as the real lock directory does.
+          if (forced) lockOnly.delete(path);
+          return forced;
+        }
+        if (owner.agent !== agent && !forced) throw new Error(`${agent} does not hold the claim on ${path}: ${owner.agent} does`);
         claims.delete(path);
-        lockOnly.delete(path);
-        return owner !== undefined || forced;
+        return true;
       },
     },
     objects: store,

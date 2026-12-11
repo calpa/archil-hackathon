@@ -102,9 +102,9 @@ npm run fleet -- handoff --agent agent-a --machine laptop-1 --topic exp1-done --
 npm run fleet -- mirror --agent agent-a --machine laptop-1 --root ./notes --prefix workspace/kb-mirror/team --source "owner/repo" --commit abc1234
 npm run fleet -- put --agent agent-a --machine laptop-1 --key shots/run.png --file run.png --source "run 12"
 npm run fleet -- get --key workspace/kb-mirror/team/notes.md --out notes.md
-npm run fleet -- claim --agent agent-a --machine laptop-1 --key artifacts/exp1/pipeline.db --source "owner/repo"   # before writing an artifact others may write
+npm run fleet -- claim --agent agent-a --key artifacts/exp1/pipeline.db   # before writing an artifact others may write
 npm run fleet -- owner --key artifacts/exp1/pipeline.db
-npm run fleet -- release --agent agent-a --machine laptop-1 --key artifacts/exp1/pipeline.db --source "owner/repo"
+npm run fleet -- release --agent agent-a --key artifacts/exp1/pipeline.db
 npm run fleet -- show --key workspace/kb-mirror/team/notes.md   # the only command that prints text from the disk, between DATA markers
 ```
 
@@ -116,7 +116,7 @@ Every write passes three gates before anything reaches the disk:
 
 `put` and `mirror` never write under `agents/` or `memory/`. Heartbeats, handoffs, locks, and the allow-list change only through their own commands, so a free-form write cannot overwrite another agent's record.
 
-`claim`, `release`, and `owner` put the artifact-ownership protocol behind the CLI. `claim` records the agent as the single writer of one artifact path, and fails naming the holder when someone else holds it. `release` gives the claim back, and refuses when the agent is not the recorded owner; `--force` skips that check, so pass it only after fleet health has been read (see the concurrency model below). `owner` prints the claim on record as data. `put` and `mirror` do not check claims: claiming before a write is still the writer's discipline. A claim on `agents/` or `memory/` is refused like any other write there.
+`claim`, `release`, and `owner` put the artifact-ownership protocol behind the CLI. `claim` records the agent as the single writer of one artifact path, and fails naming the holder when someone else holds it. A claim holds the agent and the time only: there is no `--machine` and no `--source`, because the workspace does not record them for a claim. `release` gives the claim back, and refuses when the agent is not the recorded owner; `--force` skips that check. Read two things before passing it: `fleet owner --key <path>` for the claim on record, and `fleet status` for whether that holder is still heartbeating (see the concurrency model below). `released: false` means either that nothing was claimed or that a lock is present whose claim cannot be read; the line says so and names `owner`. `owner` prints the claim on record as data. `put` and `mirror` do not check claims: claiming before a write is still the writer's discipline. A claim on `agents/` or `memory/` is refused like any other write there. A flag that belongs to another command is refused, never dropped: `put ... --force` fails with `put does not take --force`.
 
 The file handed to `agents init` is small:
 
@@ -166,7 +166,7 @@ Architectural conclusion: keep compute inside exec or sandboxes, use the object 
 
 SQLite-class artifacts must never have two concurrent writers: file locks are unreliable across independent exec containers. The workspace therefore coordinates ownership explicitly:
 
-1. A writer calls `claimArtifact(path, agent)` before writing, or `fleet claim --agent <id> --machine <name> --key <path> --source <where>` from a shell. The claim is an atomic publish inside a single exec:
+1. A writer calls `claimArtifact(path, agent)` before writing, or `fleet claim --agent <id> --key <path>` from a shell. The claim is an atomic publish inside a single exec:
    ```text
    mkdir  locks/<path>.claiming-XXXXXXXX        # private candidate directory
    write  candidate/owner, candidate/claim.json # fully populated before anyone can see it
