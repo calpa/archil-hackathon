@@ -4,7 +4,7 @@
  * shared fake fleet, so no Archil API is called.
  */
 import { describe, expect, it } from "vitest";
-import { HARNESS_AT, makeHarness, runJson, runRefusal } from "./harness.ts";
+import { HARNESS_AT, makeHarness, runJson, runRefusal, type Harness } from "./harness.ts";
 
 const KEY = "artifacts/exp1/pipeline.db";
 const AGO = (seconds: number): string => new Date(Date.parse(HARNESS_AT) - seconds * 1000).toISOString();
@@ -165,6 +165,20 @@ describe("release", () => {
     const harness = makeHarness({ statuses: checkedIn(20) });
     await runJson(CLAIM, harness);
     expect(await runJson(forceOn(KEY), harness)).toEqual({ type: "release", key: KEY, agent: "agent-a", released: true, forced: true });
+  });
+
+  it("--force removes nothing when the claim changes hands between the check and the removal", async () => {
+    const fresh = { path: KEY, agent: "agent-c", acquiredAt: AGO(5) };
+    let harness: Harness;
+    harness = makeHarness({
+      statuses: [],
+      onStatus: () => {
+        harness.claims.set(KEY, fresh);
+      },
+    });
+    harness.claims.set(KEY, { ...OLD_CLAIM });
+    expect(await refusal(forceOn(KEY), harness)).toContain("changed hands before the forced release; nothing was removed");
+    expect(harness.claims.get(KEY)).toEqual(fresh);
   });
 
   it("--force clears a lock with no readable claim, is content with none, and then the artifact can be claimed", async () => {

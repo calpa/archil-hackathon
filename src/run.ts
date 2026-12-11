@@ -277,13 +277,15 @@ async function executeWorkspaceCommand(command: WorkspaceCommand, deps: RunDeps,
     case "release": {
       if (isReservedKey(command.key)) refuseReserved(command.key);
       const forced = command.force ?? false;
-      if (forced) {
-        // Nothing to check when there is no claim to read, or when the claim is the agent's own.
-        const owner = await deps.fleet.artifactOwner(command.key);
-        const refusal = owner === null || owner.agent === command.agent ? null : await refusalToBreak(owner, command.key, deps, now);
-        if (refusal !== null) throw new CliError(refusal);
-      }
-      const released = await deps.fleet.releaseArtifact(command.key, command.agent, { force: forced });
+      // Forced: nothing to check when there is no claim to read, or when the claim is the agent's own.
+      const judged = forced ? await deps.fleet.artifactOwner(command.key) : null;
+      const refusal = forced && judged !== null && judged.agent !== command.agent ? await refusalToBreak(judged, command.key, deps, now) : null;
+      if (refusal !== null) throw new CliError(refusal);
+      // The lock is removed only if it is still the one that was judged; one that changed hands in between is left alone.
+      const released = await deps.fleet.releaseArtifact(command.key, command.agent, {
+        force: forced,
+        ...(judged === null ? {} : { expected: { agent: judged.agent, acquiredAt: judged.acquiredAt } }),
+      });
       // `released: false` covers both "nothing is claimed" and "a lock is present whose claim cannot be read";
       // the workspace API does not tell them apart, so the line says where to look.
       const hint = released || forced ? {} : { hint: `nothing was released; "fleet owner --key ${command.key}" shows the claim on record, if it can be read` };

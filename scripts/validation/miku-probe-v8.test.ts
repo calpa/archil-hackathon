@@ -254,7 +254,8 @@ describe("miku review probe v8", () => {
 
   it("P25a candidate write fails (claim.json write fails)", async () => {
     const f = new FleetWorkspace(CFG);
-    h.inject = { find: "/claim.json' 2>/dev/null; then if [ ! -e '", replace: `/claim.json' 2>/dev/null && { echo injected-25a > '${h.diskRoot}/memory/p-marker.txt'; false; }; then if [ ! -e '` };
+    // 這一版起 claim.json 由 python3 從 base64 寫出，字串結尾變成 "<base64>' 2>/dev/null; then if [ ! -e '"；注入點跟著移到那裡
+    h.inject = { find: "' 2>/dev/null; then if [ ! -e '", replace: `' 2>/dev/null && { echo injected-25a > '${h.diskRoot}/memory/p-marker.txt'; false; }; then if [ ! -e '` };
     // c28b82d 起，候選目錄寫失敗印 ERROR：client 丟例外，只清自己的候選目錄
     const first = await outcome(f.claimArtifact(ARTIFACT, "agent-a"));
     h.inject = null;
@@ -264,6 +265,17 @@ describe("miku review probe v8", () => {
     const retry = await f.claimArtifact(ARTIFACT, "agent-a");
     console.log(
       `P25a marker=${marker()} first=${first} lock_dir_left_after_rollback=${dirLeft} cand_left_after_failure=${candAfter} same_agent_retry_acquired=${retry.acquired}`,
+    );
+  });
+
+  it("P29 a source holding a quote and a command stays data: claim.json comes from base64, nothing else runs", async () => {
+    const f = new FleetWorkspace(CFG);
+    const source = `kb/x.md'; echo INJECTED > '${h.diskRoot}/memory/p-injected.txt; echo '`;
+    const r = await f.claimArtifact(ARTIFACT, "agent-a", { machine: "laptop-1", source });
+    const injected = existsSync(join(h.root, "memory/p-injected.txt"));
+    const onDisk = existsSync(join(lockPath(), "claim.json")) ? readFileSync(join(lockPath(), "claim.json"), "utf8") : null;
+    console.log(
+      `P29 acquired=${String(r.acquired)} injected_file_exists=${injected} claim_json_byte_equal=${onDisk === JSON.stringify(r.acquired ? r.claim : null)} exec_calls=${h.execCalls}`,
     );
   });
 

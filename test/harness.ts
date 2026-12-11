@@ -40,6 +40,8 @@ export interface HarnessOptions {
   lockOnly?: string[];
   /** What `fleet status` reports; defaults to one idle agent-b checked in at `HARNESS_AT`. */
   statuses?: Array<{ agent: string; machine: string; doing: string; at: string }>;
+  /** Runs whenever `fleet status` is read, to change the disk underneath a command mid-flight. */
+  onStatus?: () => void;
 }
 
 export const HARNESS_AT = "2026-01-01T00:00:00.000Z";
@@ -107,7 +109,10 @@ export function makeHarness(options: HarnessOptions = {}): Harness {
         calls.push(`list ${since}`);
         return [HARNESS_NOTE];
       },
-      fleetStatus: async () => options.statuses ?? [{ agent: "agent-b", machine: "m2", doing: "idle", at: HARNESS_AT }],
+      fleetStatus: async () => {
+        options.onStatus?.();
+        return options.statuses ?? [{ agent: "agent-b", machine: "m2", doing: "idle", at: HARNESS_AT }];
+      },
       // The real lock is a directory rename inside one exec; here it is a map with the same three outcomes.
       claimArtifact: async (path, agent, provenance = {}) => {
         calls.push(`claim ${path} ${agent}`);
@@ -124,7 +129,12 @@ export function makeHarness(options: HarnessOptions = {}): Harness {
       releaseArtifact: async (path, agent, options = {}) => {
         const forced = options.force === true;
         calls.push(`release ${path} ${agent}${forced ? " force" : ""}`);
-        const owner = claims.get(path);
+        const expected = options.expected;
+        const now = claims.get(path);
+        if (forced && expected !== undefined && (now?.agent !== expected.agent || now?.acquiredAt !== expected.acquiredAt)) {
+          throw new Error(`lock for ${path} changed hands before the forced release; nothing was removed, read the claim again`);
+        }
+        const owner = now;
         if (owner === undefined) {
           // A lock with no readable claim stays unless force is used, as the real lock directory does.
           if (forced) lockOnly.delete(path);

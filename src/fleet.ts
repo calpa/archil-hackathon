@@ -12,6 +12,7 @@
  * - Object keys are append-only: history is never rewritten, keeping the layout audit-friendly
  */
 import { Archil, type Disk } from "disk";
+import { z } from "zod";
 import {
   agentIdSchema,
   agentStatusSchema,
@@ -292,13 +293,17 @@ export class FleetWorkspace {
     // reasons with no lock present is an error, not contention.
     // The owner file is plain text because grep must not depend on JSON
     // formatting — compact JSON writers (Python, CLI) produce different layouts
-    // than JSON.stringify(x, null, 2). Values are charset-validated, so
-    // single-quote shell embedding is safe.
+    // than JSON.stringify(x, null, 2).
+    // Only the owner id and the lock paths go into the shell string: those are
+    // charset-validated, so single-quote embedding is safe for them. The claim
+    // document is not: its source is free text and may hold quotes and command
+    // substitutions, so it travels as base64 and python3 decodes it into the file.
     const claimJson = JSON.stringify(claim);
+    const claimB64 = Buffer.from(claimJson, "utf8").toString("base64");
     const candDir = `${lockDir}.claiming-${randomSuffix(8)}`;
     const result = await this.client.exec({
       disks: { disk: { disk: this.diskId, conditional: true } },
-      command: `mkdir -p '${DISK_ROOT}/memory/locks'; rm -rf '${candDir}' 2>/dev/null; if mkdir '${candDir}' 2>/dev/null && printf '%s' '${safeAgent}' > '${candDir}/owner' 2>/dev/null && printf '%s' '${claimJson}' > '${candDir}/claim.json' 2>/dev/null; then if [ ! -e '${lockDir}' ] && python3 -c 'import os,sys; os.rename(sys.argv[1], sys.argv[2])' '${candDir}' '${lockDir}' 2>/dev/null; then echo ACQUIRED; else rm -rf '${candDir}' 2>/dev/null; if [ -e '${lockDir}' ]; then echo HELD; else echo ERROR; fi; fi; else rm -rf '${candDir}' 2>/dev/null; echo ERROR; fi`,
+      command: `mkdir -p '${DISK_ROOT}/memory/locks'; rm -rf '${candDir}' 2>/dev/null; if mkdir '${candDir}' 2>/dev/null && printf '%s' '${safeAgent}' > '${candDir}/owner' 2>/dev/null && python3 -c 'import base64,sys; open(sys.argv[1],"wb").write(base64.b64decode(sys.argv[2]))' '${candDir}/claim.json' '${claimB64}' 2>/dev/null; then if [ ! -e '${lockDir}' ] && python3 -c 'import os,sys; os.rename(sys.argv[1], sys.argv[2])' '${candDir}' '${lockDir}' 2>/dev/null; then echo ACQUIRED; else rm -rf '${candDir}' 2>/dev/null; if [ -e '${lockDir}' ]; then echo HELD; else echo ERROR; fi; fi; else rm -rf '${candDir}' 2>/dev/null; echo ERROR; fi`,
     });
     if (!result.stdout.includes("ACQUIRED")) {
       if (result.stdout.includes("ERROR")) {
@@ -329,17 +334,26 @@ export class FleetWorkspace {
    * passing another agent's id is an error, not a no-op, because silent
    * failure here would hide protocol bugs. To break a dead owner's claim,
    * check fleet health first (see `classifyAgent`/`isClaimBreakable` in
-   * concurrency.ts) and pass `force: true`.
+   * concurrency.ts) and pass `force: true`. Pass `expected` with the claim that
+   * was judged, and force removes the lock only if its owner and claim time are
+   * still those; a lock that changed hands in between is left alone and an
+   * error says so.
    *
    * @returns true when the lock was removed. Non-force returns false when there is no lock
    *        to remove, and throws when another agent holds the lock. Force is idempotent cleanup
    *        and returns true whenever the path is clear afterwards, including when there was
    *        nothing to remove.
    */
-  async releaseArtifact(path: string, agent: string, options: { force?: boolean } = {}): Promise<boolean> {
+  async releaseArtifact(
+    path: string,
+    agent: string,
+    options: { force?: boolean; expected?: { agent: string; acquiredAt: string } } = {},
+  ): Promise<boolean> {
     const safePath = artifactPathSchema.parse(path);
     const safeAgent = agentIdSchema.parse(agent);
     const lockDir = `${DISK_ROOT}/memory/locks/${lockNameForPath(safePath)}`;
+    const expectedAgent = options.expected === undefined ? "" : agentIdSchema.parse(options.expected.agent);
+    const expectedAt = options.expected === undefined ? "" : z.iso.datetime().parse(options.expected.acquiredAt);
     // Compare-and-delete with rename inside a single exec. mv is atomic: once
     // the lock directory is renamed, no new claim can interfere with the
     // verification, and a failed verification restores the lock only when the
@@ -347,14 +361,23 @@ export class FleetWorkspace {
     // microseconds, not network latency. Ownership is checked against the
     // plain-text owner file, never against JSON formatting.
     // force skips the ownership check — callers must verify fleet health first.
+    // With `expected`, force also compares inside the same exec: the lock is
+    // removed only when its owner and claim time are still what the caller read
+    // and judged. A lock that changed hands in between (the owner woke and
+    // released, someone else claimed) is left alone and CHANGED comes back.
     const relDir = `${lockDir}.releasing-${randomSuffix(8)}`;
     const command = options.force
-      ? `rm -rf '${lockDir}' && echo RELEASED`
+      ? expectedAgent === ""
+        ? `rm -rf '${lockDir}' && echo RELEASED`
+        : `if grep -Fxq '${expectedAgent}' '${lockDir}/owner' 2>/dev/null && grep -q '"acquiredAt":"${expectedAt}"' '${lockDir}/claim.json' 2>/dev/null; then rm -rf '${lockDir}' && echo RELEASED; else if [ -e '${lockDir}' ]; then echo CHANGED; else echo RELEASED; fi; fi`
       : `if grep -Fxq '${safeAgent}' '${lockDir}/owner' 2>/dev/null && [ ! -e '${relDir}' ] && mv '${lockDir}' '${relDir}' 2>/dev/null; then if grep -Fxq '${safeAgent}' '${relDir}/owner' 2>/dev/null; then rm -rf '${relDir}' && echo RELEASED; else if [ ! -e '${lockDir}' ]; then mv '${relDir}' '${lockDir}'; fi; echo HELD; fi; else echo HELD; fi`;
     const result = await this.client.exec({
       disks: { disk: { disk: this.diskId, conditional: true } },
       command,
     });
+    if (result.stdout.includes("CHANGED")) {
+      throw new Error(`lock for ${safePath} changed hands before the forced release; nothing was removed, read the claim again`);
+    }
     if (result.stdout.includes("RELEASED")) return true;
     if (!options.force) {
       // Error path only: read the owner to explain why the release was refused.
