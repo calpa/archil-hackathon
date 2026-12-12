@@ -11,10 +11,12 @@ const sandbox = await client.sandboxes.create({
   vcpuCount: 2,
   memSizeMiB: 4096,
   mounts: [{ disk: ARCHIL_DISK_ID }],
-  // Cost discipline: every sandbox in this repo carries a hard lifetime.
-  // See src/sandbox.ts — withSandbox enforces the same contract for application code.
+  // Cost discipline: every sandbox in this repo carries a hard lifetime and
+  // is deleted when it is over; a stopped or paused one still costs storage.
+  // See src/sandbox.ts: withSandbox enforces the same contract for application code.
   maxTtlSeconds: 900,
   idleTtlSeconds: 300,
+  onTimeout: "delete",
 });
 log("created", sandbox.id, "status:", sandbox.status);
 
@@ -34,5 +36,14 @@ const readResult = await sandbox.exec("cat /mnt/archil/workspace/sandbox-proof.t
 log("re-read after restart:", readResult.stdout.trim());
 
 await sandbox.stop();
+// The check is done with the sandbox: delete it, so nothing is left behind.
+// Its root filesystem goes. The mounted disk is expected to stay, and the
+// proof file on it is read back here to make that a measurement.
+await sandbox.delete();
+const afterDelete = new TextDecoder().decode(await disk.getObject("workspace/sandbox-proof.txt"));
+if (afterDelete !== proof) {
+  throw new Error("the proof file on the mounted disk changed after the sandbox was deleted");
+}
+log("mounted disk still readable after the sandbox is deleted:", JSON.stringify(afterDelete.trim()));
 await disk.deleteObject("workspace/sandbox-proof.txt");
-log("stopped + cleaned. total elapsed:", ((Date.now() - startedAt) / 1000).toFixed(0) + "s");
+log("deleted + cleaned. total elapsed:", ((Date.now() - startedAt) / 1000).toFixed(0) + "s");

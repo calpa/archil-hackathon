@@ -196,7 +196,31 @@ The end-to-end demo exercises this protocol: agent-b's concurrent claim while ag
 
 ## Sandbox cost discipline
 
-The platform natively supports `maxTtlSeconds`, `idleTtlSeconds`, and `onTimeout` at sandbox creation time. `src/sandbox.ts` wraps this in a strict contract: **every sandbox gets a hard lifetime** — `ttlSeconds` defaults to the fleet-agreed 15 minutes, an out-of-range value fails zod validation before anything is created — and `withSandbox` stops the sandbox in a `finally` block even when the work throws. Lifetimes are capped at one hour.
+The platform natively supports `maxTtlSeconds`, `idleTtlSeconds`, and `onTimeout` at sandbox creation time. `src/sandbox.ts` wraps this in a strict contract: **every sandbox gets a hard lifetime**, `ttlSeconds` defaults to the fleet-agreed 15 minutes, an out-of-range value fails zod validation before anything is created, and `withSandbox` deletes the sandbox in a `finally` block even when the work throws. Lifetimes are capped at one hour.
+
+**A stopped or paused sandbox is not free.** It costs no compute, but its root filesystem is billed for storage until the sandbox is deleted. That matters in two places:
+
+- When a TTL runs out, the platform's own default is to *pause* the sandbox (measured on 2026-12-12). A client that crashes before its `finally` block therefore leaves a paused sandbox behind, for good: it showed as `paused` 60 seconds after a `kill -9`, and stayed until it was deleted by hand. `withSandbox` asks for `onTimeout: "delete"` unless the spec says `"pause"`. Ask for `"pause"` only when something will resume the sandbox.
+- `stop()` keeps the sandbox as well. `withSandbox` never resumes one, so it calls `delete()` instead. Deleting a sandbox removes its root filesystem only; mounted disks and their data, the shared disk included, are kept. That is what the platform documents (`docs.archil.com/compute/persistent-sandboxes.md`), and `scripts/validation/sandbox-check.mjs` reads its proof file back after deleting its sandbox, so every run of the check measures it.
+- The idle timeout, `idleTtlSeconds`, is a second way for a sandbox's time to run out: so many seconds without a process connection, 30 minutes by default on the platform. `"delete"` covers it too: a sandbox created with `idleTtlSeconds: 60` and `onTimeout: "delete"`, never connected to, answered `404 not_found` 80 seconds later (measured on 2026-12-12 by `scripts/validation/sandbox-idle-check.mjs`).
+
+Removing a sandbox can fail. The usual case is a TTL that ran out first and let the platform delete it: the platform then answers `404`, `Sandbox not found`, to a second `delete()` as well (measured on 2026-12-12 by `scripts/validation/sandbox-delete-twice-check.mjs`). `withSandbox` counts that as removed. For any other failure of the removal, `withSandbox` does not let it rewrite the outcome. After successful work, the removal's error is thrown, since the sandbox may still exist. After failed work, the work's error is the one thrown, with the removal's error on it as `cleanupError`.
+
+Sandboxes left behind before this, or by code that does not go through `withSandbox`, can be listed with the SDK. The account is shared, and every key on it reaches every sandbox: a paused sandbox may be another agent's, kept on purpose to be resumed. So nothing below deletes by itself. Delete one only when you know it is yours and nobody needs it.
+
+```js
+import { Archil } from "disk";
+
+const client = new Archil({ apiKey: process.env.ARCHIL_API_KEY, region: process.env.ARCHIL_REGION });
+for (const sandbox of await client.sandboxes.list()) {
+  console.log(sandbox.id, sandbox.name, sandbox.status, sandbox.createdAt.toISOString());
+}
+
+// Then, for one id from that list:
+// const sandbox = await client.sandboxes.get("<id>");
+// if (sandbox.status === "paused") await sandbox.stop(); // a paused sandbox is stopped before it is deleted
+// await sandbox.delete();
+```
 
 ## Quality gates
 
@@ -230,7 +254,7 @@ scripts/validation/   Reproducible validation and historical write scripts
 
 ## Cost notes
 
-Measured validation cost was below $0.01. The important cost constraint is sandbox lifetime: a 2 vCPU / 4 GiB sandbox left on continuously would cost about $137/month at the published estimate, so the workflow is designed to create sandboxes only when needed and stop them after use.
+Measured validation cost was below $0.01. The important cost constraint is sandbox lifetime: a 2 vCPU / 4 GiB sandbox left on continuously would cost about $137/month at the published estimate, and one that is only stopped still costs storage for as long as it exists. The workflow is therefore designed to create sandboxes only when needed and delete them after use.
 
 ## Roadmap
 
