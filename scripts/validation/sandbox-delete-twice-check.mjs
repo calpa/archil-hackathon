@@ -13,7 +13,7 @@ const log = (...args) => console.log(`[+${((Date.now() - startedAt) / 1000).toFi
 const describe = (error) => `status ${error.status ?? "?"}, code ${error.code ?? "?"}, message ${String(error.message ?? error).slice(0, 120)}`;
 
 log("creating a sandbox…");
-const sandbox = await client.sandboxes.create({ name: "delete-twice-check", vcpuCount: 1, memSizeMiB: 512, maxTtlSeconds: 120, onTimeout: "delete" });
+const sandbox = await client.sandboxes.create({ name: `delete-twice-check-${Date.now().toString(36)}`, vcpuCount: 1, memSizeMiB: 512, maxTtlSeconds: 120, onTimeout: "delete" });
 log("created", sandbox.id, "status:", sandbox.status);
 
 await sandbox.delete();

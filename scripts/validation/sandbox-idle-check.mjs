@@ -23,7 +23,7 @@ async function statusOf(id) {
 
 log(`creating a sandbox with idleTtlSeconds ${IDLE_SECONDS} and onTimeout "delete"…`);
 const sandbox = await client.sandboxes.create({
-  name: "idle-check",
+  name: `idle-check-${Date.now().toString(36)}`,
   vcpuCount: 1,
   memSizeMiB: 512,
   maxTtlSeconds: IDLE_SECONDS * 5,

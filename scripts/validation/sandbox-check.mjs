@@ -5,9 +5,13 @@ const client = new Archil({ apiKey: ARCHIL_API_KEY, region: ARCHIL_REGION });
 const startedAt = Date.now();
 const log = (...args) => console.log(`[+${((Date.now() - startedAt) / 1000).toFixed(0)}s]`, ...args);
 
-log("creating sandbox…");
+// A name of its own for this run. The account is shared, and a kept sandbox
+// with the same name, an old one left stopped, makes the platform refuse
+// the name with 409.
+const name = `lifecycle-check-${Date.now().toString(36)}`;
+log("creating sandbox", name, "…");
 const sandbox = await client.sandboxes.create({
-  name: "lifecycle-test",
+  name,
   vcpuCount: 2,
   memSizeMiB: 4096,
   mounts: [{ disk: ARCHIL_DISK_ID }],
